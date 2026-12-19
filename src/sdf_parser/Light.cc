@@ -20,7 +20,10 @@
 #include <string>
 
 #include <gz/math/Pose3.hh>
+#include <gz/math/Quaternion.hh>
+#include <gz/math/Vector3.hh>
 
+#include <pxr/base/gf/vec3f.h>
 #include <pxr/base/tf/token.h>
 #include <pxr/usd/sdf/path.h>
 #include <pxr/usd/sdf/types.h>
@@ -44,11 +47,29 @@ inline namespace GZ_USD_VERSION_NAMESPACE {
 //
 namespace usd
 {
-  UsdErrors ParseSdfLight(const sdf::Light &_light,
+  /// \brief Factor applied on top of the default light intensities
+  static double gLightIntensityScale = 1.0;
+
+  //////////////////////////////////////////////////
+  void SetLightIntensityScale(double _scale)
+  {
+    gLightIntensityScale = _scale;
+  }
+
+  //////////////////////////////////////////////////
+  float LightIntensity(const sdf::Light &_light)
+  {
+    // Isaac Sim's default sun is 1000 to 3000 and its sphere light is 30000
+    const double base =
+      _light.Type() == sdf::LightType::DIRECTIONAL ? 1000.0 : 30000.0;
+    return static_cast<float>(base * _light.Intensity() * gLightIntensityScale);
+  }
+
+  gz::usd::UsdErrors ParseSdfLight(const sdf::Light &_light,
       pxr::UsdStageRefPtr &_stage, const std::string &_path)
   {
     const pxr::SdfPath sdfLightPath(_path);
-    UsdErrors errors;
+    gz::usd::UsdErrors errors;
     switch (_light.Type())
     {
       case sdf::LightType::POINT:
@@ -72,11 +93,8 @@ namespace usd
         return errors;
     }
 
-    // TODO(adlarkin) incorporate sdf::Light's <direction> somehow? According
-    // to the USD API, things like UsdLuxDistantLight and UsdLuxDiskLight emit
-    // light along the -Z axis, so I'm not sure if this can be changed.
     math::Pose3d pose;
-    auto poseErrors = PoseWrtParent(_light, pose);
+    auto poseErrors = gz::usd::PoseWrtParent(_light, pose);
     if (!poseErrors.empty())
     {
       for (const auto &e : poseErrors)
@@ -84,7 +102,14 @@ namespace usd
       return errors;
     }
 
-    poseErrors = SetPose(pose, _stage, sdfLightPath);
+    // USD lights emit along their local -Z axis, SDF along <direction>
+    if (_light.Type() != sdf::LightType::POINT &&
+        _light.Direction().Length() > 0)
+    {
+      pose.Rot() = pose.Rot() * LightDirectionRotation(_light.Direction());
+    }
+
+    poseErrors = gz::usd::SetPose(pose, _stage, sdfLightPath);
     if (!poseErrors.empty())
     {
       for (const auto &e : poseErrors)
@@ -99,20 +124,20 @@ namespace usd
     // UsdLuxLightAPI sets the light's "inputs:intensity" attribute, but isaac
     // sim reads the light's "intensity" attribute. Both inputs:intensity and
     // intensity are set to provide flexibility with other USD renderers
-    const float usdLightIntensity =
-      static_cast<float>(_light.Intensity()) * 100.0f;
+    const float usdLightIntensity = LightIntensity(_light);
     auto lightPrim = _stage->GetPrimAtPath(sdfLightPath);
     lightPrim.CreateAttribute(pxr::TfToken("intensity"),
         pxr::SdfValueTypeNames->Float, false).Set(usdLightIntensity);
     auto lightAPI = pxr::UsdLuxLightAPI(lightPrim);
     lightAPI.CreateIntensityAttr().Set(usdLightIntensity);
+    const auto diffuse = _light.Diffuse();
+    lightAPI.CreateColorAttr().Set(pxr::GfVec3f(
+      diffuse.R(), diffuse.G(), diffuse.B()));
 
     // TODO(adlarkin) Other things to look at (there may be more):
     // * exposure - I don't think SDF has this, but USD does. See the
     //    UsdLightAPI::GetExposureAttr method
-    // * diffuse, specular - USD takes it as a scalar multiplier,
-    //    SDF takes it as a RGB color vector. Perhaps this can be handled by
-    //    applying a material to a light
+    // * specular - USD takes it as a scalar multiplier, SDF as an RGB color
 
     return errors;
   }

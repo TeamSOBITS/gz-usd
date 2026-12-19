@@ -63,9 +63,9 @@ class UsdStageFixture : public::testing::Test
 /////////////////////////////////////////////////
 TEST_F(UsdStageFixture, Link)
 {
-  sdf::setFindCallback(usd::testing::findFileCb);
-  common::addFindFileURICallback(
-    std::bind(&usd::testing::FindResourceUri, std::placeholders::_1));
+  sdf::setFindCallback(gz::usd::testing::findFileCb);
+  gz::common::addFindFileURICallback(
+    std::bind(&gz::usd::testing::FindResourceUri, std::placeholders::_1));
 
   const auto path = gz::testing::TestFile("sdf", "basic_shapes.sdf");
   sdf::Root root;
@@ -75,7 +75,7 @@ TEST_F(UsdStageFixture, Link)
   auto world = root.WorldByIndex(0u);
 
   const auto worldPath = std::string("/" + world->Name());
-  auto usdErrors = usd::ParseSdfWorld(*world, stage, worldPath);
+  auto usdErrors = gz::usd::ParseSdfWorld(*world, stage, worldPath);
   EXPECT_TRUE(usdErrors.empty());
 
   auto worldPrim = this->stage->GetPrimAtPath(pxr::SdfPath(worldPath));
@@ -85,7 +85,7 @@ TEST_F(UsdStageFixture, Link)
   auto groundPlane = this->stage->GetPrimAtPath(pxr::SdfPath(groundPlanePath));
   ASSERT_TRUE(groundPlane);
   EXPECT_FALSE(groundPlane.HasAPI<pxr::UsdPhysicsRigidBodyAPI>());
-  usd::testing::CheckPrimPose(groundPlane,
+  gz::usd::testing::CheckPrimPose(groundPlane,
       math::Pose3d(
         math::Vector3d(0, 0, -0.125),
         math::Quaterniond(0, 0, 0)));
@@ -93,7 +93,7 @@ TEST_F(UsdStageFixture, Link)
   auto groundPlaneLink = this->stage->GetPrimAtPath(
     pxr::SdfPath(groundPlaneLinkPath));
   ASSERT_TRUE(groundPlaneLink);
-  usd::testing::CheckPrimPose(groundPlaneLink,
+  gz::usd::testing::CheckPrimPose(groundPlaneLink,
       math::Pose3d(
         math::Vector3d(0, 0, 0),
         math::Quaterniond(0, 0, 0)));
@@ -101,18 +101,21 @@ TEST_F(UsdStageFixture, Link)
   std::string boxPath = worldPath + "/" + "box";
   auto box = this->stage->GetPrimAtPath(pxr::SdfPath(boxPath));
   ASSERT_TRUE(box);
-  EXPECT_TRUE(box.HasAPI<pxr::UsdPhysicsRigidBodyAPI>());
-  usd::testing::CheckPrimPose(box,
+  // the links are the rigid bodies, not the model prim
+  EXPECT_FALSE(box.HasAPI<pxr::UsdPhysicsRigidBodyAPI>());
+  gz::usd::testing::CheckPrimPose(box,
       math::Pose3d(
         math::Vector3d(0, 0, 2.5),
         math::Quaterniond(0, 0, 0)));
   std::string boxLinkPath = boxPath + "/" + "link";
   auto boxLink = this->stage->GetPrimAtPath(pxr::SdfPath(boxLinkPath));
   ASSERT_TRUE(boxLink);
-  usd::testing::CheckInertial(
+  EXPECT_TRUE(boxLink.HasAPI<pxr::UsdPhysicsRigidBodyAPI>());
+  ASSERT_TRUE(boxLink);
+  gz::usd::testing::CheckInertial(
     boxLink, 1, pxr::GfVec3f(1, 1, 1), pxr::GfQuatf(1, 0, 0, 0),
     pxr::GfVec3f(0, 0, 0), true);
-  usd::testing::CheckPrimPose(boxLink,
+  gz::usd::testing::CheckPrimPose(boxLink,
       math::Pose3d(
         math::Vector3d(0, 0, 0),
         math::Quaterniond(0, 0, 0)));
@@ -120,8 +123,9 @@ TEST_F(UsdStageFixture, Link)
   std::string cylinderPath = worldPath + "/" + "cylinder";
   auto cylinder = this->stage->GetPrimAtPath(pxr::SdfPath(cylinderPath));
   ASSERT_TRUE(cylinder);
-  EXPECT_TRUE(cylinder.HasAPI<pxr::UsdPhysicsRigidBodyAPI>());
-  usd::testing::CheckPrimPose(cylinder,
+  // the links are the rigid bodies, not the model prim
+  EXPECT_FALSE(cylinder.HasAPI<pxr::UsdPhysicsRigidBodyAPI>());
+  gz::usd::testing::CheckPrimPose(cylinder,
       math::Pose3d(
         math::Vector3d(2, 0, 2.5),
         math::Quaterniond(0, 0, 0)));
@@ -129,10 +133,10 @@ TEST_F(UsdStageFixture, Link)
   auto cylinderLink =
       this->stage->GetPrimAtPath(pxr::SdfPath(cylinderLinkPath));
   ASSERT_TRUE(cylinderLink);
-  usd::testing::CheckInertial(
+  gz::usd::testing::CheckInertial(
     cylinderLink, 1, pxr::GfVec3f(1, 1, 1), pxr::GfQuatf(1, 0, 0, 0),
     pxr::GfVec3f(0, 0, 0), true);
-  usd::testing::CheckPrimPose(cylinderLink,
+  gz::usd::testing::CheckPrimPose(cylinderLink,
       math::Pose3d(
         math::Vector3d(0, 0, 0),
         math::Quaterniond(0, 0, 0)));
@@ -140,18 +144,19 @@ TEST_F(UsdStageFixture, Link)
   std::string spherePath = worldPath + "/" + "sphere";
   auto sphere = this->stage->GetPrimAtPath(pxr::SdfPath(spherePath));
   ASSERT_TRUE(sphere);
-  EXPECT_TRUE(sphere.HasAPI<pxr::UsdPhysicsRigidBodyAPI>());
-  usd::testing::CheckPrimPose(sphere,
+  // the links are the rigid bodies, not the model prim
+  EXPECT_FALSE(sphere.HasAPI<pxr::UsdPhysicsRigidBodyAPI>());
+  gz::usd::testing::CheckPrimPose(sphere,
       math::Pose3d(
         math::Vector3d(4, 0, 2.5),
         math::Quaterniond(0, 0, 0)));
   std::string sphereLinkPath = spherePath + "/" + "link";
   auto sphereLink = this->stage->GetPrimAtPath(pxr::SdfPath(sphereLinkPath));
   ASSERT_TRUE(sphereLink);
-  usd::testing::CheckInertial(
+  gz::usd::testing::CheckInertial(
     sphereLink, 1, pxr::GfVec3f(1, 1, 1), pxr::GfQuatf(1, 0, 0, 0),
     pxr::GfVec3f(0, 0, 0), true);
-  usd::testing::CheckPrimPose(sphereLink,
+  gz::usd::testing::CheckPrimPose(sphereLink,
       math::Pose3d(
         math::Vector3d(0, 0, 0),
         math::Quaterniond(0, 0, 0)));
@@ -159,18 +164,19 @@ TEST_F(UsdStageFixture, Link)
   std::string capsulePath = worldPath + "/" + "capsule";
   auto capsule = this->stage->GetPrimAtPath(pxr::SdfPath(capsulePath));
   ASSERT_TRUE(capsule);
-  EXPECT_TRUE(capsule.HasAPI<pxr::UsdPhysicsRigidBodyAPI>());
-  usd::testing::CheckPrimPose(capsule,
+  // the links are the rigid bodies, not the model prim
+  EXPECT_FALSE(capsule.HasAPI<pxr::UsdPhysicsRigidBodyAPI>());
+  gz::usd::testing::CheckPrimPose(capsule,
       math::Pose3d(
         math::Vector3d(6, 0, 2.5),
         math::Quaterniond(0, 0, 0)));
   std::string capsuleLinkPath = capsulePath + "/" + "link";
   auto capsuleLink = this->stage->GetPrimAtPath(pxr::SdfPath(capsuleLinkPath));
   ASSERT_TRUE(capsuleLink);
-  usd::testing::CheckInertial(
+  gz::usd::testing::CheckInertial(
     capsuleLink, 1, pxr::GfVec3f(1, 1, 1), pxr::GfQuatf(1, 0, 0, 0),
     pxr::GfVec3f(0, 0, 0), true);
-  usd::testing::CheckPrimPose(capsuleLink,
+  gz::usd::testing::CheckPrimPose(capsuleLink,
       math::Pose3d(
         math::Vector3d(0, 0, 0),
         math::Quaterniond(0, 0, 0)));
@@ -178,18 +184,19 @@ TEST_F(UsdStageFixture, Link)
   std::string meshPath = worldPath + "/" + "mesh";
   auto mesh = this->stage->GetPrimAtPath(pxr::SdfPath(meshPath));
   ASSERT_TRUE(mesh);
-  EXPECT_TRUE(mesh.HasAPI<pxr::UsdPhysicsRigidBodyAPI>());
-  usd::testing::CheckPrimPose(mesh,
+  // the links are the rigid bodies, not the model prim
+  EXPECT_FALSE(mesh.HasAPI<pxr::UsdPhysicsRigidBodyAPI>());
+  gz::usd::testing::CheckPrimPose(mesh,
       math::Pose3d(
         math::Vector3d(8, 0, 2.5),
         math::Quaterniond(0, 0, 0)));
   std::string meshLinkPath = meshPath + "/" + "link";
   auto meshLink = this->stage->GetPrimAtPath(pxr::SdfPath(meshLinkPath));
   ASSERT_TRUE(meshLink);
-  usd::testing::CheckInertial(
+  gz::usd::testing::CheckInertial(
     meshLink, 1, pxr::GfVec3f(1, 1, 1), pxr::GfQuatf(1, 0, 0, 0),
     pxr::GfVec3f(0, 0, 0), true);
-  usd::testing::CheckPrimPose(meshLink,
+  gz::usd::testing::CheckPrimPose(meshLink,
       math::Pose3d(
         math::Vector3d(0, 0, 0),
         math::Quaterniond(0, 0, 0)));

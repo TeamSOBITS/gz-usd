@@ -16,7 +16,9 @@
  */
 
 #include <cctype>
+#include <cstdlib>
 #include <string>
+#include <vector>
 
 #include <gz/common/Filesystem.hh>
 #include <gz/common/Util.hh>
@@ -36,6 +38,9 @@
 #include "gz/usd/sdf_parser/World.hh"
 #include "../sdf_parser/Model.hh"
 #include "../UsdUtils.hh"
+#include "../sdf_parser/Collision.hh"
+#include "../sdf_parser/Light.hh"
+#include "../sdf_parser/Material.hh"
 
 //////////////////////////////////////////////////
 /// \brief Enumeration of available commands
@@ -56,6 +61,15 @@ struct Options
 
   /// \brief output filename
   std::string outputFilename{"output.usd"};
+
+  /// \brief Directories used to resolve model:// URIs
+  std::string modelPaths;
+
+  /// \brief Factor applied on top of the default light intensities
+  double lightIntensityScale{1.0};
+
+  /// \brief Maximum friction coefficient exported to USD
+  double maxFriction{0.5};
 };
 
 //////////////////////////////////////////////////
@@ -209,9 +223,72 @@ std::string FindResourceUri(const gz::common::URI &_uri)
   return FindResources(_uri.Str());
 }
 
+//////////////////////////////////////////////////
+/// \brief Look for a model:// or relative URI inside a list of directories
+/// \param[in] _dirs Directories to search
+/// \param[in] _uri URI to find
+/// \return The full path to the file. Empty string if it was not found.
+std::string FindInDirs(const std::vector<std::string> &_dirs,
+  const gz::common::URI &_uri)
+{
+  const std::string str = _uri.Str();
+  const auto schemeEnd = str.find("://");
+  if (schemeEnd == std::string::npos || str.substr(0, schemeEnd) != "model")
+    return "";
+
+  const std::string relative = str.substr(schemeEnd + 3);
+  for (const auto &dir : _dirs)
+  {
+    const std::string candidate = gz::common::joinPaths(dir, relative);
+    if (gz::common::exists(candidate))
+      return candidate;
+  }
+  return "";
+}
+
+//////////////////////////////////////////////////
+/// \brief Collect the resource directories from --model-path, SDF_PATH and
+/// GZ_SIM_RESOURCE_PATH and register them to sdformat and gz-common.
+/// \param[in] _modelPaths Colon separated directories given in the command
+/// line
+void RegisterResourcePaths(const std::string &_modelPaths)
+{
+  std::vector<std::string> dirs;
+  for (const auto &dir : gz::common::split(_modelPaths, ":"))
+  {
+    if (!dir.empty())
+      dirs.push_back(dir);
+  }
+  for (const char *var : {"SDF_PATH", "GZ_SIM_RESOURCE_PATH"})
+  {
+    std::string value;
+    if (!gz::common::env(var, value, true))
+      continue;
+    for (const auto &dir : gz::common::split(value, ":"))
+    {
+      if (!dir.empty())
+        dirs.push_back(dir);
+    }
+  }
+
+  for (const auto &dir : dirs)
+    sdf::ParserConfig::GlobalConfig().AddURIPath("model://", dir);
+
+  gz::common::addFindFileURICallback(
+    [dirs](const gz::common::URI &_uri)
+    {
+      return FindInDirs(dirs, _uri);
+    });
+}
+
 void runCommand(const Options &_opt)
 {
-  // Configure SDF to fetch assets from gz fuel.
+  RegisterResourcePaths(_opt.modelPaths);
+  gz::usd::SetLightIntensityScale(_opt.lightIntensityScale);
+  gz::usd::SetMaxFriction(_opt.maxFriction);
+  gz::usd::SetTextureOutputDir(gz::common::parentPath(_opt.outputFilename));
+
+  // Configure SDF to fetch assets from Gazebo fuel.
   sdf::setFindCallback(std::bind(&FindResources, std::placeholders::_1));
   gz::common::addFindFileURICallback(
     std::bind(&FindResourceUri, std::placeholders::_1));
@@ -264,10 +341,13 @@ void runCommand(const Options &_opt)
       }
 
       auto stage = pxr::UsdStage::CreateInMemory();
+      gz::usd::SetupStage(stage);
       std::string modelName = model->Name();
       modelName = gz::usd::validPath(modelName);
       auto modelPath = std::string("/" + modelName);
-      auto usdErrors = gz::usd::ParseSdfModel(
+      stage->SetDefaultPrim(stage->DefinePrim(
+        pxr::SdfPath(modelPath), pxr::TfToken("Xform")));
+      gz::usd::UsdErrors usdErrors = gz::usd::ParseSdfModel(
         *model,
         stage,
         modelPath,
@@ -337,6 +417,25 @@ void addFlags(CLI::App &_app)
   _app.add_option("output",
     opt->outputFilename,
     "Output filename. Defaults to output.usd unless otherwise specified.");
+
+  _app.add_option("--light-intensity-scale",
+    opt->lightIntensityScale,
+    "Factor applied on top of the default light intensities (1000 for "
+    "distant lights and 30000 for point and spot lights). Defaults to 1.0.");
+
+  _app.add_option("--max-friction",
+    opt->maxFriction,
+    "Maximum friction coefficient. Larger values, e.g. ODE's \"no slip\" "
+    "mu=100, are clamped to it. Defaults to 0.5, the friction of Isaac "
+    "Lab's default ground plane.");
+
+  // Join keeps every occurrence to one value so that the positional
+  // arguments are not swallowed. Values are joined with ':'.
+  _app.add_option("--model-path",
+    opt->modelPaths,
+    "Directory used to resolve model:// URIs. Can be repeated. SDF_PATH and "
+    "GZ_SIM_RESOURCE_PATH are also used.")
+    ->delimiter(':')->multi_option_policy(CLI::MultiOptionPolicy::Join);
 
   _app.callback([&_app, opt](){
     runCommand(*opt);

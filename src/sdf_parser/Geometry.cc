@@ -19,7 +19,14 @@
 
 #include <string>
 
+#include <cctype>
+#include <memory>
+
 #include <gz/common/Console.hh>
+#include <gz/common/Filesystem.hh>
+#include <gz/common/Image.hh>
+#include <gz/common/Material.hh>
+#include <gz/common/Pbr.hh>
 #include <gz/common/Mesh.hh>
 #include <gz/common/MeshManager.hh>
 #include <gz/common/Util.hh>
@@ -39,10 +46,15 @@
 #include <pxr/usd/sdf/path.h>
 #include <pxr/usd/usd/stage.h>
 #include <pxr/usd/usdGeom/capsule.h>
+#include <pxr/usd/usdGeom/cone.h>
 #include <pxr/usd/usdGeom/cube.h>
 #include <pxr/usd/usdGeom/cylinder.h>
+#include <pxr/usd/usdGeom/primvarsAPI.h>
+#include <pxr/usd/usdGeom/primvar.h>
 #include <pxr/usd/usdGeom/mesh.h>
+#include <pxr/usd/usdGeom/scope.h>
 #include <pxr/usd/usdGeom/sphere.h>
+#include <pxr/usd/usdGeom/tokens.h>
 #include <pxr/usd/usdGeom/xform.h>
 #include <pxr/usd/usdGeom/xformCommonAPI.h>
 #include <pxr/usd/usdShade/material.h>
@@ -51,10 +63,12 @@
 
 #include "sdf/Box.hh"
 #include "sdf/Capsule.hh"
+#include "sdf/Cone.hh"
 #include "sdf/Cylinder.hh"
 #include "sdf/Ellipsoid.hh"
 #include "sdf/Geometry.hh"
 #include "sdf/Mesh.hh"
+#include "sdf/Pbr.hh"
 #include "sdf/Plane.hh"
 #include "sdf/Sphere.hh"
 
@@ -69,19 +83,103 @@ inline namespace GZ_USD_VERSION_NAMESPACE {
 //
 namespace usd
 {
+  //////////////////////////////////////////////////
+  /// \brief Write an image embedded in a mesh material (e.g., a texture
+  /// inside a GLB) to the output textures folder.
+  /// \param[in] _data Embedded image. Can be null.
+  /// \param[in] _meshFile File the mesh was loaded from
+  /// \param[in] _materialIndex Index of the material in the mesh
+  /// \param[in] _suffix Suffix of the file name, before the extension
+  /// \return The path of the written image. Empty if there is no embedded
+  /// image or it could not be written.
+  std::string SaveEmbeddedTexture(
+      const std::shared_ptr<const gz::common::Image> &_data,
+      const std::string &_meshFile, int _materialIndex,
+      const std::string &_suffix)
+  {
+    if (!_data ||
+        _data->PixelFormat() == gz::common::Image::UNKNOWN_PIXEL_FORMAT)
+      return "";
+
+    std::string name = gz::common::basename(_meshFile);
+    name = name.substr(0, name.rfind('.'));
+    for (auto &c : name)
+    {
+      if (!std::isalnum(static_cast<unsigned char>(c)))
+        c = '_';
+    }
+    name += "_" + std::to_string(_materialIndex) + _suffix + ".png";
+
+    const std::string file = TextureFilePath(name);
+    gz::common::createDirectories(gz::common::parentPath(file));
+
+    gz::common::Image image;
+    image.SetFromData(_data->Data().data(), _data->Width(), _data->Height(),
+        _data->PixelFormat());
+    image.SavePNG(file);
+    return file;
+  }
+
+  //////////////////////////////////////////////////
+  /// \brief Point the maps of a material to the extracted embedded textures
+  /// \param[in,out] _material Material to modify
+  /// \param[in] _albedo Albedo map file. If empty, the current map is only
+  /// removed when _dropAlbedo is set.
+  /// \param[in] _normal Normal map file. If empty, the current map is only
+  /// removed when _dropNormal is set.
+  /// \param[in] _dropAlbedo True if the albedo is an embedded image that
+  /// could not be written
+  /// \param[in] _dropNormal True if the normal map is an embedded image that
+  /// could not be written
+  /// \param[in] _dropMaps True to remove the roughness and metalness maps,
+  /// which are embedded images that are not exported
+  void SetEmbeddedMaps(sdf::Material &_material, const std::string &_albedo,
+      const std::string &_normal, bool _dropAlbedo, bool _dropNormal,
+      bool _dropMaps)
+  {
+    sdf::Pbr pbr;
+    if (_material.PbrMaterial())
+      pbr = *_material.PbrMaterial();
+
+    auto type = sdf::PbrWorkflowType::METAL;
+    sdf::PbrWorkflow workflow;
+    if (const auto *metal = pbr.Workflow(sdf::PbrWorkflowType::METAL))
+    {
+      workflow = *metal;
+    }
+    else if (const auto *specular =
+        pbr.Workflow(sdf::PbrWorkflowType::SPECULAR))
+    {
+      workflow = *specular;
+      type = sdf::PbrWorkflowType::SPECULAR;
+    }
+    workflow.SetType(type);
+    if (!_albedo.empty() || _dropAlbedo)
+      workflow.SetAlbedoMap(_albedo);
+    if (!_normal.empty() || _dropNormal)
+      workflow.SetNormalMap(_normal, workflow.NormalMapType());
+    if (_dropMaps)
+    {
+      workflow.SetRoughnessMap("");
+      workflow.SetMetalnessMap("");
+    }
+    pbr.SetWorkflow(type, workflow);
+    _material.SetPbrMaterial(pbr);
+  }
+
   /// \brief Parse a SDF box geometry into a USD box geometry
   /// \param[in] _geometry The SDF box geometry
   /// \param[in] _stage The stage that will contain the parsed USD equivalent
   /// of _geometry
   /// \param[in] _path Where the parsed USD equivalent of _geometry should exist
   /// in _stage
-  /// \return UsdErrors, which is a vector of UsdError objects.
+  /// \return gz::usd::UsdErrors, which is a vector of UsdError objects.
   /// Each UsdError includes an error code and message. An empty vector
   /// indicates no error occurred when creating the USD equivalent of _geometry
-  UsdErrors ParseSdfBoxGeometry(const sdf::Geometry &_geometry,
+  gz::usd::UsdErrors ParseSdfBoxGeometry(const sdf::Geometry &_geometry,
     pxr::UsdStageRefPtr &_stage, const std::string &_path)
   {
-    UsdErrors errors;
+    gz::usd::UsdErrors errors;
 
     const auto &sdfBox = _geometry.BoxShape();
 
@@ -92,7 +190,7 @@ namespace usd
     if (!usdCube)
     {
       errors.push_back(UsdError(
-        UsdErrorCode::FAILED_USD_DEFINITION,
+        gz::usd::UsdErrorCode::FAILED_USD_DEFINITION,
         "Unable to define a USD cube geometry at path [" + _path + "]"));
       return errors;
     }
@@ -113,21 +211,61 @@ namespace usd
     return errors;
   }
 
+  /// \brief Parse a SDF cone geometry into a USD cone geometry
+  /// \param[in] _geometry The SDF cone geometry
+  /// \param[in] _stage The stage that will contain the parsed USD equivalent
+  /// of _geometry
+  /// \param[in] _path Where the parsed USD equivalent of _geometry should exist
+  /// in _stage
+  /// \return gz::usd::UsdErrors, which is a vector of UsdError objects.
+  /// Each UsdError includes an error code and message. An empty vector
+  /// indicates no error occurred when creating the USD equivalent of _geometry
+  gz::usd::UsdErrors ParseSdfConeGeometry(
+    const sdf::Geometry &_geometry,
+    pxr::UsdStageRefPtr &_stage,
+    const std::string &_path)
+  {
+    gz::usd::UsdErrors errors;
+
+    const auto &sdfCone = _geometry.ConeShape();
+
+    auto usdCone =
+      pxr::UsdGeomCone::Define(_stage, pxr::SdfPath(_path));
+    if (!usdCone)
+    {
+      errors.push_back(UsdError(
+        gz::usd::UsdErrorCode::FAILED_USD_DEFINITION,
+        "Unable to define a USD cone geometry at path [" + _path + "]"));
+      return errors;
+    }
+
+    usdCone.CreateRadiusAttr().Set(sdfCone->Radius());
+    usdCone.CreateHeightAttr().Set(sdfCone->Length());
+    pxr::GfVec3f endPoint(sdfCone->Radius());
+    endPoint[2] = sdfCone->Length() * 0.5;
+    pxr::VtArray<pxr::GfVec3f> extentBounds;
+    extentBounds.push_back(-1.0 * endPoint);
+    extentBounds.push_back(endPoint);
+    usdCone.CreateExtentAttr().Set(extentBounds);
+
+    return errors;
+  }
+
   /// \brief Parse a SDF cylinder geometry into a USD cylinder geometry
   /// \param[in] _geometry The SDF cylinder geometry
   /// \param[in] _stage The stage that will contain the parsed USD equivalent
   /// of _geometry
   /// \param[in] _path Where the parsed USD equivalent of _geometry should exist
   /// in _stage
-  /// \return UsdErrors, which is a vector of UsdError objects.
+  /// \return gz::usd::UsdErrors, which is a vector of UsdError objects.
   /// Each UsdError includes an error code and message. An empty vector
   /// indicates no error occurred when creating the USD equivalent of _geometry
-  UsdErrors ParseSdfCylinderGeometry(
+  gz::usd::UsdErrors ParseSdfCylinderGeometry(
     const sdf::Geometry &_geometry,
     pxr::UsdStageRefPtr &_stage,
     const std::string &_path)
   {
-    UsdErrors errors;
+    gz::usd::UsdErrors errors;
 
     const auto &sdfCylinder = _geometry.CylinderShape();
 
@@ -136,7 +274,7 @@ namespace usd
     if (!usdCylinder)
     {
       errors.push_back(UsdError(
-        UsdErrorCode::FAILED_USD_DEFINITION,
+        gz::usd::UsdErrorCode::FAILED_USD_DEFINITION,
         "Unable to define a USD cylinder geometry at path [" + _path + "]"));
       return errors;
     }
@@ -150,6 +288,19 @@ namespace usd
     extentBounds.push_back(endPoint);
     usdCylinder.CreateExtentAttr().Set(extentBounds);
 
+    // Set refinement level for cylinders so that the visual shapes will look
+    // rounder. It should be ignored for collision shapes.
+    auto enableRefinementAttr =
+        usdCylinder.GetPrim().CreateAttribute(
+            pxr::TfToken("refinementEnableOverride"),
+            pxr::SdfValueTypeNames->Bool, false);
+    enableRefinementAttr.Set(true);
+    auto refinementAttr =
+        usdCylinder.GetPrim().CreateAttribute(
+            pxr::TfToken("refinementLevel"),
+            pxr::SdfValueTypeNames->Int, false);
+    refinementAttr.Set(1);
+
     return errors;
   }
 
@@ -159,15 +310,15 @@ namespace usd
   /// of _geometry
   /// \param[in] _path Where the parsed USD equivalent of _geometry should exist
   /// in _stage
-  /// \return UsdErrors, which is a vector of UsdError objects.
+  /// \return gz::usd::UsdErrors, which is a vector of UsdError objects.
   /// Each UsdError includes an error code and message. An empty vector
   /// indicates no error occurred when creating the USD equivalent of _geometry
-  UsdErrors ParseSdfSphereGeometry(
+  gz::usd::UsdErrors ParseSdfSphereGeometry(
     const sdf::Geometry &_geometry,
     pxr::UsdStageRefPtr &_stage,
     const std::string &_path)
   {
-    UsdErrors errors;
+    gz::usd::UsdErrors errors;
 
     const auto &sdfSphere = _geometry.SphereShape();
 
@@ -175,7 +326,7 @@ namespace usd
     if (!usdSphere)
     {
       errors.push_back(UsdError(
-        UsdErrorCode::FAILED_USD_DEFINITION,
+        gz::usd::UsdErrorCode::FAILED_USD_DEFINITION,
         "Unable to define a USD sphere geometry at path [" + _path + "]"));
       return errors;
     }
@@ -195,63 +346,35 @@ namespace usd
   /// of _geometry
   /// \param[in] _path Where the parsed USD equivalent of _geometry should exist
   /// in _stage
-  /// \return UsdErrors, which is a vector of UsdError objects.
+  /// \param[in] _visual True if the mesh belongs to a visual. Materials are
+  /// only converted for visuals.
+  /// \return gz::usd::UsdErrors, which is a vector of UsdError objects.
   /// Each UsdError includes an error code and message. An empty vector
   /// indicates no error occurred when creating the USD equivalent of _geometry
-  UsdErrors ParseSdfMeshGeometry(const sdf::Geometry &_geometry,
-    pxr::UsdStageRefPtr &_stage, const std::string &_path)
+  gz::usd::UsdErrors ParseSdfMeshGeometry(const sdf::Geometry &_geometry,
+    pxr::UsdStageRefPtr &_stage, const std::string &_path, bool _visual)
   {
-    UsdErrors errors;
+    gz::usd::UsdErrors errors;
 
-    common::URI uri(_geometry.MeshShape()->Uri());
+    gz::common::URI uri(_geometry.MeshShape()->Uri());
     std::string fullName;
 
     if (uri.Scheme() == "https" || uri.Scheme() == "http")
     {
       fullName =
-        common::findFile(uri.Str());
-    }
-    else if (uri.Scheme() == "model")
-    {
-      fullName =
-        common::findFile(_geometry.MeshShape()->Uri());
-
-      std::function<void(const std::string)> addSubFolders =
-        [&](const std::string &_dir)
-      {
-        for (common::DirIter file(_dir);
-          file != common::DirIter(); ++file)
-        {
-          std::string current(*file);
-          if (common::isDirectory(current))
-          {
-            auto systemPaths = common::systemPaths();
-            systemPaths->AddFilePaths(current);
-            addSubFolders(current);
-          }
-        }
-      };
-      auto fileExtensionIndex = fullName.rfind(
-        common::basename(fullName));
-      if (fileExtensionIndex != std::string::npos)
-      {
-        std::string dirName = fullName;
-        dirName.erase(fileExtensionIndex,
-          common::basename(fullName).length() + 1);
-        addSubFolders(common::parentPath(dirName));
-      }
+        gz::common::findFile(uri.Str());
     }
     else
     {
       fullName =
-        common::findFile(_geometry.MeshShape()->Uri());
+        gz::common::findFile(_geometry.MeshShape()->Uri());
     }
 
-    auto ignMesh = common::MeshManager::Instance()->Load(
+    auto ignMesh = gz::common::MeshManager::Instance()->Load(
         fullName);
     if (!ignMesh)
     {
-      errors.push_back(UsdError(UsdErrorCode::MESH_LOAD_FAILURE,
+      errors.push_back(UsdError(gz::usd::UsdErrorCode::MESH_LOAD_FAILURE,
               "Unable to load mesh named [" + fullName + "]"));
       return errors;
     }
@@ -273,16 +396,16 @@ namespace usd
         if (!subMesh)
         {
           errors.push_back(UsdError(
-            UsdErrorCode::MESH_LOAD_FAILURE,
+            gz::usd::UsdErrorCode::MESH_LOAD_FAILURE,
             "Unable to get a shared pointer to submesh at index ["
             + std::to_string(i) + "] of parent mesh [" + ignMesh->Name()
             + "]"));
           return errors;
         }
 
-        std::string pathLowerCase = common::lowercase(_path);
+        std::string pathLowerCase = gz::common::lowercase(_path);
         std::string subMeshLowerCase =
-          common::lowercase(subMesh->Name());
+          gz::common::lowercase(subMesh->Name());
 
         if (pathLowerCase.find(subMeshLowerCase) != std::string::npos)
         {
@@ -305,7 +428,7 @@ namespace usd
       if (!subMesh)
       {
         errors.push_back(UsdError(
-          UsdErrorCode::MESH_LOAD_FAILURE,
+          gz::usd::UsdErrorCode::MESH_LOAD_FAILURE,
           "Unable to get a shared pointer to submesh at index ["
           + std::to_string(i) + "] of parent mesh [" + ignMesh->Name()
           + "]"));
@@ -354,24 +477,24 @@ namespace usd
       unsigned int numFaces = 0;
       switch (subMesh->SubMeshPrimitiveType())
       {
-        case common::SubMesh::PrimitiveType::POINTS:
+        case gz::common::SubMesh::PrimitiveType::POINTS:
           verticesPerFace = 1;
           numFaces = subMesh->IndexCount();
           break;
-        case common::SubMesh::PrimitiveType::LINES:
+        case gz::common::SubMesh::PrimitiveType::LINES:
           verticesPerFace = 2;
           numFaces = subMesh->IndexCount() / 2;
           break;
-        case common::SubMesh::PrimitiveType::TRIANGLES:
+        case gz::common::SubMesh::PrimitiveType::TRIANGLES:
           verticesPerFace = 3;
           numFaces = subMesh->IndexCount() / 3;
           break;
-        case common::SubMesh::PrimitiveType::LINESTRIPS:
-        case common::SubMesh::PrimitiveType::TRIFANS:
-        case common::SubMesh::PrimitiveType::TRISTRIPS:
+        case gz::common::SubMesh::PrimitiveType::LINESTRIPS:
+        case gz::common::SubMesh::PrimitiveType::TRIFANS:
+        case gz::common::SubMesh::PrimitiveType::TRISTRIPS:
         default:
           errors.push_back(UsdError(
-                UsdErrorCode::INVALID_SUBMESH_PRIMITIVE_TYPE,
+                gz::usd::UsdErrorCode::INVALID_SUBMESH_PRIMITIVE_TYPE,
                 "Submesh " + subMesh->Name() + " has a primitive type that is "
                 "not supported."));
           return errors;
@@ -383,19 +506,36 @@ namespace usd
       for (unsigned int n = 0; n < numFaces; ++n)
         faceVertexCounts.push_back(verticesPerFace);
 
+      // The other geometry types in this file create a prim at _path,
+      // but in order to store the mesh name in USD, an additional level
+      // is added to the USD hierarchy with the mesh name.
+      // To ensure that the prim at _path has a type, define it as a Scope.
+      auto usdScope = pxr::UsdGeomScope::Define(_stage, pxr::SdfPath(_path));
+      if (!usdScope)
+      {
+        errors.push_back(UsdError(
+          gz::usd::UsdErrorCode::FAILED_USD_DEFINITION,
+          "Unable to define a USD geometry scope at path [" + _path + "]"));
+        return errors;
+      }
+
       std::string primName;
       if (!subMesh->Name().empty())
         primName = _path + "/" + subMesh->Name();
       else
         primName = _path + "/submesh_" + std::to_string(i);
 
-      primName = validPath(primName);
+      primName = gz::usd::validPath(primName);
+      // Submeshes may share a name (CAD DAEs: every node "Brep"); Define on a
+      // taken path would overwrite the earlier submesh, so suffix the index.
+      if (_stage->GetPrimAtPath(pxr::SdfPath(primName)).IsValid())
+        primName = gz::usd::validPath(primName + "_" + std::to_string(i));
 
       auto usdMesh = pxr::UsdGeomMesh::Define(_stage, pxr::SdfPath(primName));
       if (!usdMesh)
       {
         errors.push_back(UsdError(
-          UsdErrorCode::FAILED_USD_DEFINITION,
+          gz::usd::UsdErrorCode::FAILED_USD_DEFINITION,
           "Unable to define a USD mesh geometry at path [" + primName + "]"));
         return errors;
       }
@@ -403,7 +543,9 @@ namespace usd
       usdMesh.CreateFaceVertexIndicesAttr().Set(faceVertexIndices);
       usdMesh.CreateFaceVertexCountsAttr().Set(faceVertexCounts);
 
-      auto coordinates = usdMesh.CreatePrimvar(
+      auto primvarTemp = pxr::UsdGeomPrimvarsAPI(usdMesh);
+
+      auto coordinates = primvarTemp.CreatePrimvar(
           pxr::TfToken("st"), pxr::SdfValueTypeNames->Float2Array,
           pxr::UsdGeomTokens->vertex);
       coordinates.Set(uvs);
@@ -424,19 +566,39 @@ namespace usd
 
       // TODO(adlarkin) update this call in sdf13 to avoid casting the index to
       // an int:
-      // https://github.com/ignitionrobotics/ign-common/pull/319
-      int materialIndex = subMesh->MaterialIndex();
-      if (materialIndex != -1)
+      // https://github.com/gazebosim/gz-common/pull/319
+      const auto optionalMaterialIndex = subMesh->GetMaterialIndex();
+      const int materialIndex =
+        optionalMaterialIndex.has_value() ? optionalMaterialIndex.value() : -1;
+      if (_visual && materialIndex != -1)
       {
         const auto material = ignMesh->MaterialByIndex(materialIndex).get();
-        const sdf::Material materialSdf = convert(material);
+        sdf::Material materialSdf = gz::usd::convert(material);
+        const auto *commonPbr = material->PbrMaterial();
+        const auto albedo = SaveEmbeddedTexture(
+          material->TextureData(), fullName, materialIndex, "");
+        const auto normal = commonPbr ? SaveEmbeddedTexture(
+          commonPbr->NormalMapData(), fullName, materialIndex, "_normal") : "";
+        // glTF packs roughness and metalness in one image whose channels do
+        // not match the USD inputs, so those maps are not exported
+        const bool dropMaps = commonPbr &&
+          (commonPbr->RoughnessMapData() || commonPbr->MetalnessMapData());
+        const bool dropAlbedo = material->TextureData() && albedo.empty();
+        const bool dropNormal =
+          commonPbr && commonPbr->NormalMapData() && normal.empty();
+        if (!albedo.empty() || !normal.empty() || dropAlbedo || dropNormal ||
+            dropMaps)
+        {
+          SetEmbeddedMaps(
+            materialSdf, albedo, normal, dropAlbedo, dropNormal, dropMaps);
+        }
         pxr::SdfPath materialPath;
-        UsdErrors materialErrors = ParseSdfMaterial(
+        gz::usd::UsdErrors materialErrors = ParseSdfMaterial(
           &materialSdf, _stage, materialPath);
         if (!materialErrors.empty())
         {
           errors.push_back(UsdError(
-            UsdErrorCode::GZ_USD_TO_USD_PARSING_ERROR,
+            gz::usd::UsdErrorCode::GZ_USD_TO_USD_PARSING_ERROR,
             "Unable to convert material [" + std::to_string(materialIndex)
             + "] of submesh named [" + subMesh->Name()
             + "] to a USD material."));
@@ -447,7 +609,7 @@ namespace usd
         if (!materialPrim)
         {
           errors.push_back(UsdError(
-                UsdErrorCode::INVALID_PRIM_PATH,
+                gz::usd::UsdErrorCode::INVALID_PRIM_PATH,
                 "Unable to get material prim at path ["
                 + materialPath.GetString()
                 + "], but a prim should exist at this path."));
@@ -460,12 +622,13 @@ namespace usd
              || materialSdf.Specular() != math::Color(0, 0, 0, 1)
              || materialSdf.PbrMaterial()))
         {
-          pxr::UsdShadeMaterialBindingAPI(usdMesh).Bind(materialUSD);
+          pxr::UsdShadeMaterialBindingAPI::Apply(usdMesh.GetPrim())
+            .Bind(materialUSD);
         }
         else if (!materialUSD)
         {
           errors.push_back(UsdError(
-              UsdErrorCode::GZ_USD_TO_USD_PARSING_ERROR,
+              gz::usd::UsdErrorCode::GZ_USD_TO_USD_PARSING_ERROR,
               "The prim at path [" + materialPath.GetString()
               + "] is not a pxr::UsdShadeMaterial object."));
           return errors;
@@ -490,15 +653,15 @@ namespace usd
   /// of _geometry
   /// \param[in] _path Where the parsed USD equivalent of _geometry should exist
   /// in _stage
-  /// \return UsdErrors, which is a vector of UsdError objects.
+  /// \return gz::usd::UsdErrors, which is a vector of UsdError objects.
   /// Each UsdError includes an error code and message. An empty vector
   /// indicates no error occurred when creating the USD equivalent of _geometry
-  UsdErrors ParseSdfCapsuleGeometry(
+  gz::usd::UsdErrors ParseSdfCapsuleGeometry(
     const sdf::Geometry &_geometry,
     pxr::UsdStageRefPtr &_stage,
     const std::string &_path)
   {
-    UsdErrors errors;
+    gz::usd::UsdErrors errors;
 
     const auto &sdfCapsule = _geometry.CapsuleShape();
 
@@ -506,7 +669,7 @@ namespace usd
     if (!usdCapsule)
     {
       errors.push_back(UsdError(
-        UsdErrorCode::FAILED_USD_DEFINITION,
+        gz::usd::UsdErrorCode::FAILED_USD_DEFINITION,
         "Unable to define a USD capsule geometry at path [" + _path + "]"));
       return errors;
     }
@@ -523,19 +686,69 @@ namespace usd
     return errors;
   }
 
+  /// \brief Create a quad mesh with UVs for a SDF plane. A mesh is used
+  /// instead of the thin box of the collision so that textures can be mapped.
+  /// The quad lies on the top face of the thin box.
+  /// \param[in] _plane The SDF plane
+  /// \param[in] _stage The stage that will contain the quad
+  /// \param[in] _path Where the quad should exist in _stage
+  /// \return gz::usd::UsdErrors, which is a vector of UsdError objects.
+  gz::usd::UsdErrors ParseSdfPlaneQuad(const sdf::Plane &_plane,
+    pxr::UsdStageRefPtr &_stage, const std::string &_path)
+  {
+    gz::usd::UsdErrors errors;
+
+    auto usdMesh = pxr::UsdGeomMesh::Define(_stage, pxr::SdfPath(_path));
+    if (!usdMesh)
+    {
+      errors.push_back(UsdError(
+        gz::usd::UsdErrorCode::FAILED_USD_DEFINITION,
+        "Unable to define a USD plane mesh at path [" + _path + "]"));
+      return errors;
+    }
+
+    const float x = static_cast<float>(_plane.Size().X()) * 0.5f;
+    const float y = static_cast<float>(_plane.Size().Y()) * 0.5f;
+    const float z = static_cast<float>(usd::kPlaneThickness) * 0.5f;
+    const pxr::VtArray<pxr::GfVec3f> points = {
+      pxr::GfVec3f(-x, -y, z), pxr::GfVec3f(x, -y, z),
+      pxr::GfVec3f(x, y, z), pxr::GfVec3f(-x, y, z)};
+
+    usdMesh.CreatePointsAttr().Set(points);
+    usdMesh.CreateFaceVertexCountsAttr().Set(pxr::VtArray<int>{4});
+    usdMesh.CreateFaceVertexIndicesAttr().Set(pxr::VtArray<int>{0, 1, 2, 3});
+    usdMesh.CreateNormalsAttr().Set(pxr::VtArray<pxr::GfVec3f>(
+      4, pxr::GfVec3f(0, 0, 1)));
+    usdMesh.SetNormalsInterpolation(pxr::UsdGeomTokens->vertex);
+    usdMesh.CreateSubdivisionSchemeAttr(pxr::VtValue(pxr::TfToken("none")));
+    usdMesh.CreateExtentAttr().Set(
+      pxr::VtArray<pxr::GfVec3f>{points[0], points[2]});
+
+    auto st = pxr::UsdGeomPrimvarsAPI(usdMesh).CreatePrimvar(
+      pxr::TfToken("st"), pxr::SdfValueTypeNames->Float2Array,
+      pxr::UsdGeomTokens->vertex);
+    st.Set(pxr::VtArray<pxr::GfVec2f>{
+      pxr::GfVec2f(0, 0), pxr::GfVec2f(1, 0),
+      pxr::GfVec2f(1, 1), pxr::GfVec2f(0, 1)});
+
+    return errors;
+  }
+
   /// \brief Parse a SDF plane geometry into a USD plane geometry
   /// \param[in] _geometry The SDF plane geometry
   /// \param[in] _stage The stage that will contain the parsed USD equivalent
   /// of _geometry
   /// \param[in] _path Where the parsed USD equivalent of _geometry should exist
   /// in _stage
-  /// \return UsdErrors, which is a vector of UsdError objects.
+  /// \param[in] _visual True to create a textured quad, false to create the
+  /// thin box used for collisions
+  /// \return gz::usd::UsdErrors, which is a vector of UsdError objects.
   /// Each UsdError includes an error code and message. An empty vector
   /// indicates no error occurred when creating the USD equivalent of _geometry
-  UsdErrors ParseSdfPlaneGeometry(const sdf::Geometry &_geometry,
-    pxr::UsdStageRefPtr &_stage, const std::string &_path)
+  gz::usd::UsdErrors ParseSdfPlaneGeometry(const sdf::Geometry &_geometry,
+    pxr::UsdStageRefPtr &_stage, const std::string &_path, bool _visual)
   {
-    UsdErrors errors;
+    gz::usd::UsdErrors errors;
 
     const auto &sdfPlane = _geometry.PlaneShape();
 
@@ -557,6 +770,9 @@ namespace usd
       return errors;
     }
 
+    if (_visual)
+      return ParseSdfPlaneQuad(*sdfPlane, _stage, _path);
+
     sdf::Box box;
     box.SetSize(math::Vector3d(
           sdfPlane->Size().X(), sdfPlane->Size().Y(), usd::kPlaneThickness));
@@ -574,13 +790,13 @@ namespace usd
   /// of _geometry
   /// \param[in] _path Where the parsed USD equivalent of _geometry should exist
   /// in _stage
-  /// \return UsdErrors, which is a vector of UsdError objects.
+  /// \return gz::usd::UsdErrors, which is a vector of UsdError objects.
   /// Each UsdError includes an error code and message. An empty vector
   /// indicates no error occurred when creating the USD equivalent of _geometry
-  UsdErrors ParseSdfEllipsoid(const sdf::Geometry &_geometry,
+  gz::usd::UsdErrors ParseSdfEllipsoid(const sdf::Geometry &_geometry,
     pxr::UsdStageRefPtr &_stage, const std::string &_path)
   {
-    UsdErrors errors;
+    gz::usd::UsdErrors errors;
 
     const auto sdfEllipsoid = _geometry.EllipsoidShape();
 
@@ -588,7 +804,7 @@ namespace usd
     if (!usdEllipsoid)
     {
       errors.push_back(UsdError(
-        UsdErrorCode::FAILED_USD_DEFINITION,
+        gz::usd::UsdErrorCode::FAILED_USD_DEFINITION,
         "Unable to define a USD ellipsoid geometry at path [" + _path + "]"));
       return errors;
     }
@@ -609,14 +825,17 @@ namespace usd
     return errors;
   }
 
-  UsdErrors ParseSdfGeometry(const sdf::Geometry &_geometry,
-    pxr::UsdStageRefPtr &_stage, const std::string &_path)
+  gz::usd::UsdErrors ParseSdfGeometry(const sdf::Geometry &_geometry,
+    pxr::UsdStageRefPtr &_stage, const std::string &_path, bool _visual)
   {
-    UsdErrors errors;
+    gz::usd::UsdErrors errors;
     switch (_geometry.Type())
     {
       case sdf::GeometryType::BOX:
         errors = ParseSdfBoxGeometry(_geometry, _stage, _path);
+        break;
+      case sdf::GeometryType::CONE:
+        errors = ParseSdfConeGeometry(_geometry, _stage, _path);
         break;
       case sdf::GeometryType::CYLINDER:
         errors = ParseSdfCylinderGeometry(_geometry, _stage, _path);
@@ -625,13 +844,13 @@ namespace usd
         errors = ParseSdfSphereGeometry(_geometry, _stage, _path);
         break;
       case sdf::GeometryType::MESH:
-        errors = ParseSdfMeshGeometry(_geometry, _stage, _path);
+        errors = ParseSdfMeshGeometry(_geometry, _stage, _path, _visual);
         break;
       case sdf::GeometryType::CAPSULE:
         errors = ParseSdfCapsuleGeometry(_geometry, _stage, _path);
         break;
       case sdf::GeometryType::PLANE:
-        errors = ParseSdfPlaneGeometry(_geometry, _stage, _path);
+        errors = ParseSdfPlaneGeometry(_geometry, _stage, _path, _visual);
         break;
       case sdf::GeometryType::ELLIPSOID:
         errors = ParseSdfEllipsoid(_geometry, _stage, _path);
@@ -648,4 +867,3 @@ namespace usd
 }
 }
 }
-

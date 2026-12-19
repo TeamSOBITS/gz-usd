@@ -33,6 +33,9 @@
 #undef __DEPRECATED
 #include <pxr/usd/usd/stage.h>
 #include <pxr/usd/usdGeom/gprim.h>
+#include <pxr/usd/usdGeom/tokens.h>
+#include <pxr/usd/usdGeom/metrics.h>
+#include <pxr/usd/usdShade/materialBindingAPI.h>
 #pragma pop_macro ("__DEPRECATED")
 
 #ifdef _WIN32
@@ -132,6 +135,9 @@ TEST(check_cmd_model, GZ_UTILS_TEST_DISABLED_ON_WIN32(SDF))
     const auto stage = pxr::UsdStage::Open(outputUsdFilePath);
     ASSERT_TRUE(stage);
 
+    EXPECT_EQ(pxr::UsdGeomTokens->z, pxr::UsdGeomGetStageUpAxis(stage));
+    EXPECT_DOUBLE_EQ(1.0, pxr::UsdGeomGetStageMetersPerUnit(stage));
+
     ASSERT_TRUE(stage->GetPrimAtPath(pxr::SdfPath("/ellipsoid")));
     ASSERT_TRUE(stage->GetPrimAtPath(
       pxr::SdfPath("/ellipsoid/ellipsoid_link")));
@@ -142,17 +148,18 @@ TEST(check_cmd_model, GZ_UTILS_TEST_DISABLED_ON_WIN32(SDF))
 
     // check material physics
     const auto materialPhysicsPrim =
-      stage->GetPrimAtPath(pxr::SdfPath("/Looks/MaterialPhysics_0"));
+      stage->GetPrimAtPath(pxr::SdfPath("/ellipsoid/Looks/MaterialPhysics_0"));
     ASSERT_TRUE(materialPhysicsPrim);
     float floatAttrVal;
     getAttr(materialPhysicsPrim, "physics:density", floatAttrVal);
     EXPECT_FLOAT_EQ(floatAttrVal, 1.0f);
     getAttr(materialPhysicsPrim, "physics:dynamicFriction", floatAttrVal);
-    EXPECT_FLOAT_EQ(floatAttrVal, 0.6f);
+    // mu 0.6, clamped to the default maximum
+    EXPECT_FLOAT_EQ(floatAttrVal, 0.5f);
     getAttr(materialPhysicsPrim, "physics:restitution", floatAttrVal);
-    EXPECT_FLOAT_EQ(floatAttrVal, 1.0f);
+    EXPECT_FLOAT_EQ(floatAttrVal, 0.0f);
     getAttr(materialPhysicsPrim, "physics:staticFriction", floatAttrVal);
-    EXPECT_FLOAT_EQ(floatAttrVal, 0.7f);
+    EXPECT_FLOAT_EQ(floatAttrVal, 0.5f);
     pxr::TfToken tokenAttrVal;
     getAttr(materialPhysicsPrim, "physXMaterial:frictionCombineMode",
         tokenAttrVal);
@@ -165,12 +172,14 @@ TEST(check_cmd_model, GZ_UTILS_TEST_DISABLED_ON_WIN32(SDF))
     const auto collisionGeometryPrim = stage->GetPrimAtPath(
       pxr::SdfPath("/ellipsoid/ellipsoid_link/ellipsoid_collision/geometry"));
     ASSERT_TRUE(collisionGeometryPrim);
+    EXPECT_TRUE(
+      collisionGeometryPrim.HasAPI<pxr::UsdShadeMaterialBindingAPI>());
     const pxr::TfToken frictionRelKey("material:binding");
     ASSERT_TRUE(collisionGeometryPrim.HasRelationship(frictionRelKey));
     const auto rel = collisionGeometryPrim.GetRelationship(frictionRelKey);
     pxr::SdfPathVector paths;
     rel.GetTargets(&paths);
     ASSERT_EQ(1u, paths.size());
-    EXPECT_EQ(pxr::SdfPath("/Looks/MaterialPhysics_0"), paths[0]);
+    EXPECT_EQ(pxr::SdfPath("/ellipsoid/Looks/MaterialPhysics_0"), paths[0]);
   }
 }

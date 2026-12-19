@@ -32,14 +32,18 @@
 // included.
 #pragma push_macro ("__DEPRECATED")
 #undef __DEPRECATED
+#include <pxr/base/gf/vec3f.h>
+#include <pxr/base/gf/vec4f.h>
 #include <pxr/base/tf/stringUtils.h>
 #include <pxr/usd/sdf/types.h>
 #include <pxr/usd/usd/prim.h>
 #include <pxr/usd/usdShade/connectableAPI.h>
 #include <pxr/usd/usdShade/materialBindingAPI.h>
+#include <pxr/usd/usdShade/shader.h>
 #pragma pop_macro ("__DEPRECATED")
 
 #include "sdf/Pbr.hh"
+#include "../UsdUtils.hh"
 
 namespace gz
 {
@@ -48,36 +52,84 @@ inline namespace GZ_USD_VERSION_NAMESPACE {
 //
 namespace usd
 {
-  /// \brief Copy a file in a directory
-  /// \param[in] _path path where the copy will be located
-  /// \param[in] _fullPath name of the file to copy
-  /// \return True if the file at _fullPath was copied to _path. False otherwise
-  bool copyMaterial(const std::string &_path, const std::string &_fullPath)
+  //////////////////////////////////////////////////
+  /// \brief Directory that contains the USD stage being written
+  static std::string &TextureOutputDirRef()
   {
-    if (!_path.empty() && !_fullPath.empty())
-    {
-      auto fileName = common::basename(_path);
-      auto filePathIndex = _path.rfind(fileName);
-      auto filePath = _path.substr(0, filePathIndex);
-      if (!filePath.empty())
-      {
-        common::createDirectories(filePath);
-      }
-      return common::copyFile(_fullPath, _path);
-    }
-    return false;
+    static std::string dir;
+    return dir;
   }
 
-  /// \brief Get the path to copy the material to
-  /// \param[in] _uri full path of the file to copy
-  /// \return A relative path to save the material. The path looks like:
-  /// materials/textures/<filename with extension>
-  std::string getMaterialCopyPath(const std::string &_uri)
+  //////////////////////////////////////////////////
+  void SetTextureOutputDir(const std::string &_dir)
   {
-    return common::joinPaths(
-      "materials",
-      "textures",
-      common::basename(_uri));
+    TextureOutputDirRef() = _dir;
+  }
+
+  //////////////////////////////////////////////////
+  const std::string &TextureOutputDir()
+  {
+    return TextureOutputDirRef();
+  }
+
+  //////////////////////////////////////////////////
+  std::string TextureFilePath(const std::string &_name)
+  {
+    return gz::common::joinPaths(
+      TextureOutputDir(), "materials", "textures", _name);
+  }
+
+  //////////////////////////////////////////////////
+  /// \brief Copy a file to a destination, creating the directories
+  /// \param[in] _path destination of the copy
+  /// \param[in] _fullPath name of the file to copy
+  /// \return True if the file at _fullPath is at _path. False otherwise
+  bool copyMaterial(const std::string &_path, const std::string &_fullPath)
+  {
+    if (_path.empty() || _fullPath.empty())
+      return false;
+    if (_path == _fullPath)
+      return true;
+
+    const auto filePath = gz::common::parentPath(_path);
+    if (!filePath.empty())
+      gz::common::createDirectories(filePath);
+    return gz::common::copyFile(_fullPath, _path);
+  }
+
+  //////////////////////////////////////////////////
+  /// \brief Check that a map names a file. Maps embedded in meshes have a
+  /// synthetic name containing '#' and no file.
+  /// \param[in] _texture Texture path or URI as written in the SDF
+  /// \return True if _texture can be looked up as a file
+  bool IsExportableTexture(const std::string &_texture)
+  {
+    return !_texture.empty() && _texture.find('#') == std::string::npos;
+  }
+
+  //////////////////////////////////////////////////
+  /// \brief Copy a texture next to the output stage
+  /// \param[in] _material Material that owns the texture
+  /// \param[in] _texture Texture path or URI as written in the SDF
+  /// \return The texture path relative to the stage:
+  /// materials/textures/<filename with extension>
+  std::string CopyTexture(const sdf::Material &_material,
+      const std::string &_texture)
+  {
+    std::string fullName = gz::common::findFile(_texture);
+    if (fullName.empty())
+      fullName = gz::common::findFile(gz::common::basename(_texture));
+    if (fullName.empty() && !_material.FilePath().empty())
+    {
+      fullName = gz::common::joinPaths(
+        gz::common::parentPath(_material.FilePath()), _texture);
+    }
+    if (fullName.empty() || !gz::common::exists(fullName))
+      fullName = _texture;
+
+    const auto name = gz::common::basename(_texture);
+    copyMaterial(TextureFilePath(name), fullName);
+    return gz::common::joinPaths("materials", "textures", name);
   }
 
   /// \brief Fill Material shader attributes and properties
@@ -91,10 +143,10 @@ namespace usd
   /// \param[in] _doc Documentation of the field
   /// \param[in] _colorSpace if the material is a texture, we can specify the
   /// color space of the image
-  /// \return UsdErrors, which is a list of UsdError objects.
+  /// \return gz::usd::UsdErrors, which is a list of UsdError objects.
   /// This list is empty if no errors occurred when creating the material input.
   template<typename T>
-  UsdErrors CreateMaterialInput(
+  gz::usd::UsdErrors CreateMaterialInput(
     const pxr::UsdPrim &_prim,
     const std::string &_name,
     const pxr::SdfValueTypeName &_vType,
@@ -105,12 +157,12 @@ namespace usd
     const std::string &_doc,
     const pxr::TfToken &_colorSpace = pxr::TfToken(""))
   {
-    UsdErrors errors;
+    gz::usd::UsdErrors errors;
     auto shader = pxr::UsdShadeShader(_prim);
     if (!shader)
     {
       errors.emplace_back(UsdError(
-        UsdErrorCode::INVALID_PRIM_PATH,
+        gz::usd::UsdErrorCode::INVALID_PRIM_PATH,
         "Unable to convert the prim to a UsdShadeShader"));
       return errors;
     }
@@ -153,12 +205,113 @@ namespace usd
     return errors;
   }
 
-  UsdErrors ParseSdfMaterial(const sdf::Material *_materialSdf,
+  //////////////////////////////////////////////////
+  /// \brief Add a UsdPreviewSurface network to a material so that renderers
+  /// that do not support MDL (e.g., usdview, Newton) can display it.
+  /// \param[in] _stage The stage that contains _material
+  /// \param[in] _material The USD material to extend
+  /// \param[in] _sdf The SDF material
+  /// \param[in] _albedo Albedo texture path relative to the stage. Empty if
+  /// the material has no texture.
+  /// \param[in] _normal Normal map path relative to the stage. Empty if the
+  /// material has none.
+  /// \param[in] _roughness Roughness of the material
+  /// \param[in] _metallic Metalness of the material
+  void CreatePreviewSurface(pxr::UsdStageRefPtr &_stage,
+      pxr::UsdShadeMaterial &_material, const sdf::Material &_sdf,
+      const std::string &_albedo, const std::string &_normal,
+      float _roughness, float _metallic)
+  {
+    const auto materialPath = _material.GetPath();
+    auto preview = pxr::UsdShadeShader::Define(
+      _stage, materialPath.AppendChild(pxr::TfToken("PreviewSurface")));
+    preview.CreateIdAttr().Set(pxr::TfToken("UsdPreviewSurface"));
+
+    const auto diffuse = _sdf.Diffuse();
+    auto diffuseInput = preview.CreateInput(
+      pxr::TfToken("diffuseColor"), pxr::SdfValueTypeNames->Color3f);
+    pxr::UsdShadeOutput readerOut;
+    if (!_albedo.empty() || !_normal.empty())
+    {
+      auto reader = pxr::UsdShadeShader::Define(
+        _stage, materialPath.AppendChild(pxr::TfToken("stReader")));
+      reader.CreateIdAttr().Set(pxr::TfToken("UsdPrimvarReader_float2"));
+      reader.CreateInput(pxr::TfToken("varname"),
+          pxr::SdfValueTypeNames->String).Set(std::string("st"));
+      readerOut = reader.CreateOutput(
+        pxr::TfToken("result"), pxr::SdfValueTypeNames->Float2);
+    }
+
+    // Create a UsdUVTexture reading _file and return its rgb output
+    auto createTexture = [&](const std::string &_name,
+        const std::string &_file, const std::string &_colorSpace)
+    {
+      auto texture = pxr::UsdShadeShader::Define(
+        _stage, materialPath.AppendChild(pxr::TfToken(_name)));
+      texture.CreateIdAttr().Set(pxr::TfToken("UsdUVTexture"));
+      texture.CreateInput(pxr::TfToken("file"),
+          pxr::SdfValueTypeNames->Asset).Set(pxr::SdfAssetPath(_file));
+      texture.CreateInput(pxr::TfToken("st"),
+          pxr::SdfValueTypeNames->Float2).ConnectToSource(readerOut);
+      texture.CreateInput(pxr::TfToken("wrapS"),
+          pxr::SdfValueTypeNames->Token).Set(pxr::TfToken("repeat"));
+      texture.CreateInput(pxr::TfToken("wrapT"),
+          pxr::SdfValueTypeNames->Token).Set(pxr::TfToken("repeat"));
+      texture.CreateInput(pxr::TfToken("sourceColorSpace"),
+          pxr::SdfValueTypeNames->Token).Set(pxr::TfToken(_colorSpace));
+      return texture;
+    };
+
+    if (_albedo.empty())
+    {
+      diffuseInput.Set(pxr::GfVec3f(diffuse.R(), diffuse.G(), diffuse.B()));
+    }
+    else
+    {
+      auto texture = createTexture("AlbedoTexture", _albedo, "sRGB");
+      diffuseInput.ConnectToSource(texture.CreateOutput(
+        pxr::TfToken("rgb"), pxr::SdfValueTypeNames->Float3));
+    }
+
+    if (!_normal.empty())
+    {
+      auto texture = createTexture("NormalTexture", _normal, "raw");
+      // tangent-space normals are stored in [0, 1]
+      texture.CreateInput(pxr::TfToken("scale"),
+          pxr::SdfValueTypeNames->Float4).Set(pxr::GfVec4f(2, 2, 2, 1));
+      texture.CreateInput(pxr::TfToken("bias"),
+          pxr::SdfValueTypeNames->Float4).Set(pxr::GfVec4f(-1, -1, -1, 0));
+      preview.CreateInput(pxr::TfToken("normal"),
+          pxr::SdfValueTypeNames->Normal3f).ConnectToSource(
+          texture.CreateOutput(
+            pxr::TfToken("rgb"), pxr::SdfValueTypeNames->Float3));
+    }
+
+    preview.CreateInput(pxr::TfToken("roughness"),
+        pxr::SdfValueTypeNames->Float).Set(_roughness);
+    preview.CreateInput(pxr::TfToken("metallic"),
+        pxr::SdfValueTypeNames->Float).Set(_metallic);
+    preview.CreateInput(pxr::TfToken("opacity"),
+        pxr::SdfValueTypeNames->Float).Set(static_cast<float>(diffuse.A()));
+
+    const auto emissive = _sdf.Emissive();
+    if (emissive.A() > 0)
+    {
+      preview.CreateInput(pxr::TfToken("emissiveColor"),
+          pxr::SdfValueTypeNames->Color3f).Set(
+          pxr::GfVec3f(emissive.R(), emissive.G(), emissive.B()));
+    }
+
+    _material.CreateSurfaceOutput().ConnectToSource(preview.CreateOutput(
+      pxr::TfToken("surface"), pxr::SdfValueTypeNames->Token));
+  }
+
+  gz::usd::UsdErrors ParseSdfMaterial(const sdf::Material *_materialSdf,
       pxr::UsdStageRefPtr &_stage, pxr::SdfPath &_materialPath)
   {
-    UsdErrors errors;
+    gz::usd::UsdErrors errors;
 
-    const auto looksPath = pxr::SdfPath("/Looks");
+    const auto looksPath = LooksPath(_stage);
     auto looksPrim = _stage->GetPrimAtPath(looksPath);
     if (!looksPrim)
     {
@@ -169,7 +322,8 @@ namespace usd
     // with the names of the materials
     static int i = 0;
 
-    _materialPath = pxr::SdfPath("/Looks/Material_" + std::to_string(i));
+    _materialPath = looksPath.AppendChild(
+      pxr::TfToken("Material_" + std::to_string(i)));
     i++;
 
     pxr::UsdShadeMaterial materialUsd;
@@ -189,7 +343,7 @@ namespace usd
     if (!shaderPrim)
     {
       errors.emplace_back(UsdError(
-        UsdErrorCode::INVALID_PRIM_PATH,
+        gz::usd::UsdErrorCode::INVALID_PRIM_PATH,
         "Not able to cast the UsdShadeShader at path [" + shaderPath.GetString()
         + "] to a Prim"));
       return errors;
@@ -322,6 +476,10 @@ namespace usd
       return errors;
     }
 
+    std::string albedoPath;
+    std::string normalPath;
+    float roughness = 0.5f;
+    float metallic = 0.0f;
     const sdf::Pbr * pbr = _materialSdf->PbrMaterial();
     if (pbr)
     {
@@ -334,6 +492,12 @@ namespace usd
 
       if (pbrWorkflow)
       {
+        // sdformat cannot tell an unset metalness from 0.5, and Gazebo
+        // renders materials without metalness as non-metal.
+        const double sdfMetalness = pbrWorkflow->Metalness();
+        metallic = sdfMetalness == 0.5 ? 0.0f :
+          static_cast<float>(sdfMetalness);
+        roughness = static_cast<float>(pbrWorkflow->Roughness());
         const std::map<pxr::TfToken, pxr::VtValue> customDataMetallicConstant =
         {
           {pxr::TfToken("default"), pxr::VtValue(0.5)},
@@ -344,7 +508,7 @@ namespace usd
           shaderPrim,
           "metallic_constant",
           pxr::SdfValueTypeNames->Float,
-          pbrWorkflow->Metalness(),
+          metallic,
           customDataMetallicConstant,
           pxr::TfToken("Metallic Amount"),
           pxr::TfToken("Reflectivity"),
@@ -393,20 +557,11 @@ namespace usd
           {pxr::TfToken("default"), pxr::VtValue(pxr::SdfAssetPath())},
         };
 
-        if (!pbrWorkflow->AlbedoMap().empty())
+        if (IsExportableTexture(pbrWorkflow->AlbedoMap()))
         {
-          std::string copyPath = getMaterialCopyPath(pbrWorkflow->AlbedoMap());
-
-          std::string fullnameAlbedoMap =
-            common::findFile(
-              common::basename(pbrWorkflow->AlbedoMap()));
-
-          if (fullnameAlbedoMap.empty())
-          {
-            fullnameAlbedoMap = pbrWorkflow->AlbedoMap();
-          }
-
-          copyMaterial(copyPath, fullnameAlbedoMap);
+          const std::string copyPath =
+            CopyTexture(*_materialSdf, pbrWorkflow->AlbedoMap());
+          albedoPath = copyPath;
 
           auto errorsMaterialDiffuseTexture =
             CreateMaterialInput<pxr::SdfAssetPath>(
@@ -431,21 +586,10 @@ namespace usd
             return errors;
           }
         }
-        if (!pbrWorkflow->MetalnessMap().empty())
+        if (IsExportableTexture(pbrWorkflow->MetalnessMap()))
         {
-          std::string copyPath =
-            getMaterialCopyPath(pbrWorkflow->MetalnessMap());
-
-          std::string fullnameMetallnessMap =
-            common::findFile(
-              common::basename(pbrWorkflow->MetalnessMap()));
-
-          if (fullnameMetallnessMap.empty())
-          {
-            fullnameMetallnessMap = pbrWorkflow->MetalnessMap();
-          }
-
-          copyMaterial(copyPath, fullnameMetallnessMap);
+          const std::string copyPath =
+            CopyTexture(*_materialSdf, pbrWorkflow->MetalnessMap());
 
           auto errorsMaterialMetallicTexture =
             CreateMaterialInput<pxr::SdfAssetPath>(
@@ -470,20 +614,11 @@ namespace usd
             return errors;
           }
         }
-        if (!pbrWorkflow->NormalMap().empty())
+        if (IsExportableTexture(pbrWorkflow->NormalMap()))
         {
-          std::string copyPath = getMaterialCopyPath(pbrWorkflow->NormalMap());
-
-          std::string fullnameNormalMap =
-            common::findFile(
-              common::basename(pbrWorkflow->NormalMap()));
-
-          if (fullnameNormalMap.empty())
-          {
-            fullnameNormalMap = pbrWorkflow->NormalMap();
-          }
-
-          copyMaterial(copyPath, fullnameNormalMap);
+          const std::string copyPath =
+            CopyTexture(*_materialSdf, pbrWorkflow->NormalMap());
+          normalPath = copyPath;
 
           auto errorsMaterialNormalMapTexture =
             CreateMaterialInput<pxr::SdfAssetPath>(
@@ -508,21 +643,10 @@ namespace usd
             return errors;
           }
         }
-        if (!pbrWorkflow->RoughnessMap().empty())
+        if (IsExportableTexture(pbrWorkflow->RoughnessMap()))
         {
-          std::string copyPath =
-            getMaterialCopyPath(pbrWorkflow->RoughnessMap());
-
-          std::string fullnameRoughnessMap =
-            common::findFile(
-              common::basename(pbrWorkflow->RoughnessMap()));
-
-          if (fullnameRoughnessMap.empty())
-          {
-            fullnameRoughnessMap = pbrWorkflow->RoughnessMap();
-          }
-
-          copyMaterial(copyPath, fullnameRoughnessMap);
+          const std::string copyPath =
+            CopyTexture(*_materialSdf, pbrWorkflow->RoughnessMap());
 
           auto errorsMaterialReflectionRoughnessTexture =
             CreateMaterialInput<pxr::SdfAssetPath>(
@@ -580,6 +704,9 @@ namespace usd
         }
       }
     }
+
+    CreatePreviewSurface(_stage, materialUsd, *_materialSdf, albedoPath,
+        normalPath, roughness, metallic);
 
     return errors;
   }

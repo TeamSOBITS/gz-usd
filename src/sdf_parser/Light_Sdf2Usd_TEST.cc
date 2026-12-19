@@ -21,16 +21,23 @@
 #include <unordered_map>
 
 #include <gz/math/Pose3.hh>
+#include <gz/math/Quaternion.hh>
+#include <gz/math/Vector3.hh>
 
 #pragma push_macro ("__DEPRECATED")
 #undef __DEPRECATED
+#include <pxr/base/gf/matrix4d.h>
+#include <pxr/base/gf/vec3d.h>
+#include <pxr/base/gf/vec3f.h>
 #include <pxr/base/tf/token.h>
 #include <pxr/usd/sdf/path.h>
 #include <pxr/usd/usd/prim.h>
 #include <pxr/usd/usd/primRange.h>
 #include <pxr/usd/usd/stage.h>
+#include <pxr/usd/usdGeom/xformable.h>
 #include <pxr/usd/usdLux/diskLight.h>
 #include <pxr/usd/usdLux/distantLight.h>
+#include <pxr/usd/usdLux/lightAPI.h>
 #include <pxr/usd/usdLux/sphereLight.h>
 #pragma pop_macro ("__DEPRECATED")
 
@@ -60,7 +67,9 @@ class UsdLightStageFixture : public ::testing::Test
   public: void CheckLightIntensity(const pxr::UsdPrim &_lightPrim,
               const sdf::Light &_sdfLight)
   {
-    const float targetIntensity = _sdfLight.Intensity() * 100.0f;
+    const float targetIntensity = _sdfLight.Type() ==
+      sdf::LightType::DIRECTIONAL ? _sdfLight.Intensity() * 1000.0f :
+      _sdfLight.Intensity() * 30000.0f;
 
     bool checkedIntensity = false;
     if (auto intensityAttr = _lightPrim.GetAttribute(pxr::TfToken("intensity")))
@@ -111,7 +120,7 @@ TEST_F(UsdLightStageFixture, Lights)
     const auto light = *(world->LightByIndex(i));
     const auto lightPath = std::string("/" + light.Name());
     lightPathToSdf[lightPath] = light;
-    const auto errors = usd::ParseSdfLight(
+    const auto errors = gz::usd::ParseSdfLight(
       light, this->stage, lightPath);
     EXPECT_TRUE(errors.empty());
   }
@@ -122,13 +131,13 @@ TEST_F(UsdLightStageFixture, Lights)
   for (uint64_t i = 0; i < world->ModelCount(); ++i)
   {
     // create a dummy world path so that we can call the
-    // usd::ParseSdfModel API
+    // gz::usd::ParseSdfModel API
     const auto worldPath = pxr::SdfPath("/" + world->Name());
 
     const auto model = *(world->ModelByIndex(i));
     const auto modelPath = std::string("/" + model.Name());
     const auto errors =
-      usd::ParseSdfModel(model, this->stage, modelPath, worldPath);
+      gz::usd::ParseSdfModel(model, this->stage, modelPath, worldPath);
     EXPECT_TRUE(errors.empty());
 
     // save the model's USD light paths so that they can be verified later
@@ -195,12 +204,49 @@ TEST_F(UsdLightStageFixture, Lights)
     {
       this->CheckLightIntensity(lightUsd, lightSdf);
       math::Pose3d pose;
-      const auto poseErrors = usd::PoseWrtParent(lightSdf, pose);
+      const auto poseErrors = gz::usd::PoseWrtParent(lightSdf, pose);
       EXPECT_TRUE(poseErrors.empty());
-      usd::testing::CheckPrimPose(lightUsd, pose);
+      if (lightSdf.Type() != sdf::LightType::POINT)
+      {
+        pose.Rot() = pose.Rot() *
+          gz::usd::LightDirectionRotation(lightSdf.Direction());
+      }
+      gz::usd::testing::CheckPrimPose(lightUsd, pose);
+
+      // the light must emit along the SDF direction and keep its color
+      if (!lightUsd.IsA<pxr::UsdLuxSphereLight>())
+      {
+        const auto emitted = pxr::UsdGeomXformable(lightUsd)
+          .ComputeLocalToWorldTransform(pxr::UsdTimeCode::Default())
+          .TransformDir(pxr::GfVec3d(0, 0, -1));
+        const auto direction = lightSdf.Direction().Normalized();
+        EXPECT_NEAR(emitted[0], direction.X(), 1e-5);
+        EXPECT_NEAR(emitted[1], direction.Y(), 1e-5);
+        EXPECT_NEAR(emitted[2], direction.Z(), 1e-5);
+      }
+      pxr::GfVec3f color;
+      EXPECT_TRUE(pxr::UsdLuxLightAPI(lightUsd).GetColorAttr().Get(&color));
+      EXPECT_FLOAT_EQ(color[0], lightSdf.Diffuse().R());
+      EXPECT_FLOAT_EQ(color[1], lightSdf.Diffuse().G());
+      EXPECT_FLOAT_EQ(color[2], lightSdf.Diffuse().B());
     }
   }
   EXPECT_EQ(2, numPointLights);
   EXPECT_EQ(2, numSpotLights);
   EXPECT_EQ(2, numDirectionalLights);
+}
+
+/////////////////////////////////////////////////
+TEST(UsdLightIntensity, Scale)
+{
+  sdf::Light light;
+  light.SetType(sdf::LightType::DIRECTIONAL);
+  light.SetIntensity(2.0);
+  EXPECT_FLOAT_EQ(2000.0f, gz::usd::LightIntensity(light));
+
+  gz::usd::SetLightIntensityScale(0.5);
+  EXPECT_FLOAT_EQ(1000.0f, gz::usd::LightIntensity(light));
+  light.SetType(sdf::LightType::POINT);
+  EXPECT_FLOAT_EQ(30000.0f, gz::usd::LightIntensity(light));
+  gz::usd::SetLightIntensityScale(1.0);
 }

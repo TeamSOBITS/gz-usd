@@ -37,25 +37,25 @@ using namespace gz;
 TEST(USDData, Constructor)
 {
   // Open a invalid USD file
-  usd::USDData data(gz::testing::TestFile("usd", "invalid_name"));
-  usd::UsdErrors errors = data.Init();
+  gz::usd::USDData data(gz::testing::TestFile("usd", "invalid_name"));
+  gz::usd::UsdErrors errors = data.Init();
   EXPECT_EQ(1u, errors.size());
 
   // Add test/usd directory to find some resources
-  auto systemPaths = common::systemPaths();
+  auto systemPaths = gz::common::systemPaths();
   systemPaths->AddFilePaths(gz::testing::TestFile("usd"));
 
   {
     gz::testing::ScopeExit removeCopiedMaterials(
         []
         {
-          common::removeAll(
-            common::joinPaths(common::cwd(), "materials"));
+          gz::common::removeAll(
+            gz::common::joinPaths(gz::common::cwd(), "materials"));
         });
 
     // Open a valid USD file
     std::string filename = gz::testing::TestFile("usd", "upAxisZ.usda");
-    usd::USDData usdData(filename);
+    gz::usd::USDData usdData(filename);
     EXPECT_EQ(0u, usdData.Init().size());
     EXPECT_EQ(0u, usdData.ParseMaterials().size());
 

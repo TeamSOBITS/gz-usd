@@ -31,11 +31,11 @@ namespace gz {
 inline namespace GZ_USD_VERSION_NAMESPACE {
 namespace usd {
 ////////////////////////////////////////////////
-UsdErrors USD2SDF::Read(
+gz::usd::UsdErrors USD2SDF::Read(
   const std::string &_fileName, bool _useGazeboPlugins,
   sdf::Root &_root)
 {
-  UsdErrors errors;
+  gz::usd::UsdErrors errors;
 
   sdf::World sdfWorld;
 

@@ -17,7 +17,9 @@
 
 #include "Collision.hh"
 
+#include <algorithm>
 #include <string>
+#include <vector>
 
 #include <gz/math/Pose3.hh>
 
@@ -29,8 +31,11 @@
 #undef __DEPRECATED
 #include <pxr/usd/sdf/path.h>
 #include <pxr/usd/usd/stage.h>
+#include <pxr/usd/usdGeom/mesh.h>
 #include <pxr/usd/usdGeom/xform.h>
 #include <pxr/usd/usdPhysics/collisionAPI.h>
+#include <pxr/usd/usdPhysics/meshCollisionAPI.h>
+#include <pxr/usd/usdPhysics/tokens.h>
 #include <pxr/usd/usdShade/connectableAPI.h>
 #include <pxr/usd/usdShade/materialBindingAPI.h>
 #pragma pop_macro ("__DEPRECATED")
@@ -47,17 +52,27 @@ inline namespace GZ_USD_VERSION_NAMESPACE {
 //
 namespace usd
 {
-  UsdErrors ParseSdfCollision(const sdf::Collision &_collision,
-      pxr::UsdStageRefPtr &_stage, const std::string &_path)
+  /// \brief Maximum friction coefficient exported to USD, by default the
+  /// friction of Isaac Lab's default ground plane
+  static double gMaxFriction = 0.5;
+
+  //////////////////////////////////////////////////
+  void SetMaxFriction(double _maxFriction)
   {
-    UsdErrors errors;
+    gMaxFriction = _maxFriction;
+  }
+
+  gz::usd::UsdErrors ParseSdfCollision(const sdf::Collision &_collision,
+      pxr::UsdStageRefPtr &_stage, const std::string &_path, bool _rigidBody)
+  {
+    gz::usd::UsdErrors errors;
     const pxr::SdfPath sdfCollisionPath(_path);
     auto usdCollisionXform = pxr::UsdGeomXform::Define(
       _stage, sdfCollisionPath);
     if (!usdCollisionXform)
     {
       errors.push_back(UsdError(
-        UsdErrorCode::FAILED_USD_DEFINITION,
+        gz::usd::UsdErrorCode::FAILED_USD_DEFINITION,
         "Not able to define a Geom Xform at path [" + _path + "]"));
       return errors;
     }
@@ -104,7 +119,7 @@ namespace usd
     {
       errors.insert(errors.end(), geomErrors.begin(), geomErrors.end());
       errors.push_back(UsdError(
-        UsdErrorCode::GZ_USD_TO_USD_PARSING_ERROR,
+        gz::usd::UsdErrorCode::GZ_USD_TO_USD_PARSING_ERROR,
         "Error parsing geometry attached to _collision [" +
         _collision.Name() + "]"));
       return errors;
@@ -113,19 +128,54 @@ namespace usd
     auto geomPrim = _stage->GetPrimAtPath(pxr::SdfPath(geometryPath));
     if (!geomPrim)
     {
-      errors.push_back(UsdError(UsdErrorCode::INVALID_PRIM_PATH,
+      errors.push_back(UsdError(gz::usd::UsdErrorCode::INVALID_PRIM_PATH,
         "Internal error: unable to get prim at path ["
         + geometryPath + "], but a geom prim should exist at this path"));
       return errors;
     }
 
-    if (!pxr::UsdPhysicsCollisionAPI::Apply(geomPrim))
+    // Collision schemas go on the per-submesh meshes, not the Scope. PhysX
+    // only supports exact triangle meshes on static bodies.
+    std::vector<pxr::UsdPrim> collisionPrims;
+    if (geometry.Type() == sdf::GeometryType::MESH)
     {
-      errors.push_back(UsdError(
-        UsdErrorCode::FAILED_PRIM_API_APPLY,
-        "Internal error: unable to apply a collision to the prim at path ["
-        + geometryPath + "]"));
-      return errors;
+      for (const auto &child : geomPrim.GetChildren())
+      {
+        if (child.IsA<pxr::UsdGeomMesh>())
+          collisionPrims.push_back(child);
+      }
+    }
+    else
+    {
+      collisionPrims.push_back(geomPrim);
+    }
+
+    for (const auto &prim : collisionPrims)
+    {
+      if (!pxr::UsdPhysicsCollisionAPI::Apply(prim))
+      {
+        errors.push_back(UsdError(
+          gz::usd::UsdErrorCode::FAILED_PRIM_API_APPLY,
+          "Internal error: unable to apply a collision to the prim at path ["
+          + prim.GetPath().GetString() + "]"));
+        return errors;
+      }
+
+      if (geometry.Type() == sdf::GeometryType::MESH)
+      {
+        auto meshCollision = pxr::UsdPhysicsMeshCollisionAPI::Apply(prim);
+        if (!meshCollision)
+        {
+          errors.push_back(UsdError(
+            gz::usd::UsdErrorCode::FAILED_PRIM_API_APPLY,
+            "Internal error: unable to apply a mesh collision to the prim "
+            "at path [" + prim.GetPath().GetString() + "]"));
+          return errors;
+        }
+        meshCollision.CreateApproximationAttr().Set(_rigidBody ?
+            pxr::UsdPhysicsTokens->convexDecomposition :
+            pxr::UsdPhysicsTokens->none);
+      }
     }
 
     if (auto surface = _collision.Surface())
@@ -134,7 +184,7 @@ namespace usd
       {
         if (auto ode = friction->ODE())
         {
-          const auto looksPath = pxr::SdfPath("/Looks");
+          const auto looksPath = LooksPath(_stage);
           auto looksPrim = _stage->GetPrimAtPath(looksPath);
           if (!looksPrim)
           {
@@ -145,8 +195,8 @@ namespace usd
           // collision with the names of the materials
           static int i = 0;
 
-          auto materialPath =
-            pxr::SdfPath("/Looks/MaterialPhysics_" + std::to_string(i));
+          auto materialPath = looksPath.AppendChild(
+            pxr::TfToken("MaterialPhysics_" + std::to_string(i)));
           i++;
 
           pxr::UsdShadeMaterial materialUsd;
@@ -182,19 +232,31 @@ namespace usd
             pxr::TfToken("physics:density"),
             pxr::SdfValueTypeNames->Float, false).Set(1.0f);
 
+          // ODE mu/mu2 are per-direction, PhysX is isotropic: use mu for
+          // both. Clamp ODE's "no slip" values (e.g. 100), which oscillate.
+          const auto mu = static_cast<float>(
+            std::min(ode->Mu(), gMaxFriction));
+
           usdMaterialPrim.CreateAttribute(
             pxr::TfToken("physics:dynamicFriction"),
-            pxr::SdfValueTypeNames->Float, false).Set(
-              static_cast<float>(ode->Mu()));
+            pxr::SdfValueTypeNames->Float, false).Set(mu);
+
+          // sdf::Surface has no bounce accessor, read the element instead
+          double restitution = 0.0;
+          if (surface->Element() && surface->Element()->HasElement("bounce"))
+          {
+            restitution = surface->Element()->GetElement("bounce")->Get<double>(
+              "restitution_coefficient", 0.0).first;
+          }
 
           usdMaterialPrim.CreateAttribute(
             pxr::TfToken("physics:restitution"),
-            pxr::SdfValueTypeNames->Float, false).Set(1.0f);
+            pxr::SdfValueTypeNames->Float, false).Set(
+              static_cast<float>(restitution));
 
           usdMaterialPrim.CreateAttribute(
             pxr::TfToken("physics:staticFriction"),
-            pxr::SdfValueTypeNames->Float, false).Set(
-              static_cast<float>(ode->Mu2()));
+            pxr::SdfValueTypeNames->Float, false).Set(mu);
 
           usdMaterialPrim.CreateAttribute(
             pxr::TfToken("physXMaterial:frictionCombineMode"),
@@ -204,7 +266,7 @@ namespace usd
             pxr::TfToken("physXMaterial:restitutionCombineMode"),
             pxr::SdfValueTypeNames->Token, false).Set(pxr::TfToken("average"));
 
-          pxr::UsdShadeMaterialBindingAPI(geomPrim).Bind(materialUsd);
+          pxr::UsdShadeMaterialBindingAPI::Apply(geomPrim).Bind(materialUsd);
         }
       }
     }

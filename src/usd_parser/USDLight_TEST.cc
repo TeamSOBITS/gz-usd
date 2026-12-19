@@ -49,7 +49,7 @@ using namespace gz;
 TEST(USDLightsTest, DistanceLight)
 {
   std::string filename = gz::testing::TestFile("usd", "upAxisZ.usda");
-  usd::USDData usdData(filename);
+  gz::usd::USDData usdData(filename);
   EXPECT_EQ(0u, usdData.Init().size());
 
   auto stage = pxr::UsdStage::Open(filename);
@@ -59,7 +59,7 @@ TEST(USDLightsTest, DistanceLight)
     pxr::SdfPath("/defaultLight"));
   ASSERT_TRUE(prim);
 
-  auto light = usd::ParseUSDLights(
+  auto light = gz::usd::ParseUSDLights(
     prim, usdData, "");
   ASSERT_TRUE(light);
 
@@ -75,7 +75,7 @@ TEST(USDLightsTest, DistanceLight)
   prim = stage->GetPrimAtPath(pxr::SdfPath("/diskLight"));
   ASSERT_TRUE(prim);
 
-  auto diskLight = usd::ParseUSDLights(
+  auto diskLight = gz::usd::ParseUSDLights(
     prim, usdData, "");
   ASSERT_TRUE(diskLight);
 

@@ -67,14 +67,14 @@ namespace usd {
       /// \param[in] _path Path of the subdirectory to add
       void AddSubdirectories(const std::string &_path)
       {
-        for (common::DirIter file(_path);
-          file != common::DirIter(); ++file)
+        for (gz::common::DirIter file(_path);
+          file != gz::common::DirIter(); ++file)
         {
           std::string current(*file);
 
-          if (common::isDirectory(current))
+          if (gz::common::isDirectory(current))
           {
-            auto systemPaths = common::systemPaths();
+            auto systemPaths = gz::common::systemPaths();
             systemPaths->AddFilePaths(current);
             this->AddSubdirectories(current);
           }
@@ -84,7 +84,7 @@ namespace usd {
 
   /////////////////////////////////////////////////
   USDData::USDData(const std::string &_filename)
-    : dataPtr(utils::MakeImpl<Implementation>())
+    : dataPtr(gz::utils::MakeImpl<Implementation>())
   {
     this->dataPtr->filename = _filename;
   }
@@ -110,12 +110,12 @@ namespace usd {
   }
 
   /////////////////////////////////////////////////
-  UsdErrors USDData::Init()
+  gz::usd::UsdErrors USDData::Init()
   {
-    UsdErrors errors;
+    gz::usd::UsdErrors errors;
 
     auto usdStage = std::make_shared<USDStage>(this->dataPtr->filename);
-    UsdErrors errorsInit = usdStage->Init();
+    gz::usd::UsdErrors errorsInit = usdStage->Init();
     if(!errorsInit.empty())
     {
       errors.insert(errors.end(), errorsInit.begin(), errorsInit.end());
@@ -133,22 +133,23 @@ namespace usd {
     if (!referencee)
     {
       errors.emplace_back(UsdError(
-        UsdErrorCode::INVALID_USD_FILE,
+        gz::usd::UsdErrorCode::INVALID_USD_FILE,
         "Failed to load usd file"));
       return errors;
     }
 
-    this->dataPtr->directoryPath = common::absPath(
+    this->dataPtr->directoryPath = gz::common::absPath(
       this->dataPtr->filename);
 
-    std::string basename = common::basename(
+    std::string basename = gz::common::basename(
       this->dataPtr->directoryPath);
-    this->dataPtr->directoryPath = common::replaceAll(
+    this->dataPtr->directoryPath = gz::common::replaceAll(
         this->dataPtr->directoryPath, basename, "");
 
     this->dataPtr->AddSubdirectories(this->dataPtr->directoryPath);
 
-    auto range = pxr::UsdPrimRange::Stage(referencee);
+    auto range = pxr::UsdPrimRange::Stage(
+      referencee, pxr::UsdTraverseInstanceProxies());
 
     for (auto const &_prim : range)
     {
@@ -182,19 +183,20 @@ namespace usd {
   }
 
   /////////////////////////////////////////////////
-  UsdErrors USDData::ParseMaterials()
+  gz::usd::UsdErrors USDData::ParseMaterials()
   {
-    UsdErrors errors;
+    gz::usd::UsdErrors errors;
     auto referencee = pxr::UsdStage::Open(this->dataPtr->filename);
     if (!referencee)
     {
       errors.emplace_back(UsdError(
-        UsdErrorCode::INVALID_USD_FILE,
+        gz::usd::UsdErrorCode::INVALID_USD_FILE,
         "Failed to load usd file"));
       return errors;
     }
 
-    auto range = pxr::UsdPrimRange::Stage(referencee);
+    auto range = pxr::UsdPrimRange::Stage(
+      referencee, pxr::UsdTraverseInstanceProxies());
 
     for (auto const &prim : range)
     {
@@ -210,11 +212,11 @@ namespace usd {
         }
 
         sdf::Material material;
-        UsdErrors errrosMaterial = ParseMaterial(prim, material);
+        gz::usd::UsdErrors errrosMaterial = ParseMaterial(prim, material);
         if (!errrosMaterial.empty())
         {
           errors.emplace_back(UsdError(
-            UsdErrorCode::GZ_USD_TO_USD_PARSING_ERROR,
+            gz::usd::UsdErrorCode::GZ_USD_TO_USD_PARSING_ERROR,
             "Error parsing material"));
           errors.insert(
             errors.end(), errrosMaterial.begin(), errrosMaterial.end());
@@ -248,35 +250,35 @@ namespace usd {
   }
 
   /////////////////////////////////////////////////
-  UsdErrors USDData::AddStage(const std::string &_ref)
+  gz::usd::UsdErrors USDData::AddStage(const std::string &_ref)
   {
-    UsdErrors errors;
+    gz::usd::UsdErrors errors;
     std::string key = _ref;
 
     auto search = this->dataPtr->references.find(_ref);
     if (search == this->dataPtr->references.end())
     {
-      std::string basename = common::basename(key);
-      auto subDirectory = common::replaceAll(key, basename, "");
+      std::string basename = gz::common::basename(key);
+      auto subDirectory = gz::common::replaceAll(key, basename, "");
 
-      auto systemPaths = common::systemPaths();
-      systemPaths->AddFilePaths(common::joinPaths(
+      auto systemPaths = gz::common::systemPaths();
+      systemPaths->AddFilePaths(gz::common::joinPaths(
         this->dataPtr->directoryPath, subDirectory));
 
-      this->dataPtr->AddSubdirectories(common::joinPaths(
+      this->dataPtr->AddSubdirectories(gz::common::joinPaths(
         this->dataPtr->directoryPath, subDirectory));
 
-      std::string fileNameRef = common::findFile(basename);
+      std::string fileNameRef = gz::common::findFile(basename);
       if (fileNameRef.empty())
       {
         errors.emplace_back(UsdError(
-          UsdErrorCode::GZ_USD_TO_USD_PARSING_ERROR,
+          gz::usd::UsdErrorCode::GZ_USD_TO_USD_PARSING_ERROR,
           "Not able to find asset [" + _ref + "]"));
         return errors;
       }
 
       auto usdStage = std::make_shared<USDStage>(fileNameRef);
-      UsdErrors errorsInit = usdStage->Init();
+      gz::usd::UsdErrors errorsInit = usdStage->Init();
       if(!errorsInit.empty())
       {
         errors.insert(errors.end(), errorsInit.begin(), errorsInit.end());
@@ -292,7 +294,7 @@ namespace usd {
     else
     {
       errors.emplace_back(UsdError(
-        UsdErrorCode::GZ_USD_TO_USD_PARSING_ERROR,
+        gz::usd::UsdErrorCode::GZ_USD_TO_USD_PARSING_ERROR,
         "Element already exists"));
       return errors;
     }

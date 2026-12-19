@@ -33,7 +33,6 @@
 #include <pxr/usd/usd/stage.h>
 #include <pxr/usd/usdGeom/xform.h>
 #include <pxr/usd/usdPhysics/articulationRootAPI.h>
-#include <pxr/usd/usdPhysics/rigidBodyAPI.h>
 #pragma pop_macro ("__DEPRECATED")
 
 #include "sdf/Model.hh"
@@ -48,11 +47,11 @@ inline namespace GZ_USD_VERSION_NAMESPACE {
 //
 namespace usd
 {
-  UsdErrors ParseSdfModel(
+  gz::usd::UsdErrors ParseSdfModel(
     const sdf::Model &_model, pxr::UsdStageRefPtr &_stage,
     const std::string &_path, const pxr::SdfPath &_worldPath)
   {
-    UsdErrors errors;
+    gz::usd::UsdErrors errors;
 
     if (_model.ModelCount())
     {
@@ -62,8 +61,10 @@ namespace usd
       return errors;
     }
 
-    const pxr::SdfPath sdfModelPath(_path);
+    const pxr::SdfPath sdfModelPath(gz::usd::validPath(_path));
     auto usdModelXform = pxr::UsdGeomXform::Define(_stage, sdfModelPath);
+    usdModelXform.GetPrim().SetCustomDataByKey(
+      pxr::TfToken("sdf:name"), pxr::VtValue(_model.Name()));
     // since USD does not have a plane yet, planes are being represented as a
     // wide, thin box. The plane/box pose needs to be offset according to the
     // plane thickness to ensure that the top of the plane is at the correct
@@ -122,15 +123,15 @@ namespace usd
     {
       const auto link = *(_model.LinkByIndex(i));
       auto linkPath = std::string(_path + "/" + link.Name());
-      linkPath = validPath(linkPath);
+      linkPath = gz::usd::validPath(linkPath);
       sdfLinkToUSDPath[link.Name()] = pxr::SdfPath(linkPath);
-      UsdErrors linkErrors = ParseSdfLink(
+      gz::usd::UsdErrors linkErrors = ParseSdfLink(
         link, _stage, linkPath, !_model.Static());
       if (!linkErrors.empty())
       {
         errors.push_back(
           UsdError(
-            UsdErrorCode::GZ_USD_TO_USD_PARSING_ERROR,
+            gz::usd::UsdErrorCode::GZ_USD_TO_USD_PARSING_ERROR,
             "Error parsing link [" + link.Name() + "]"));
         errors.insert(errors.end(), linkErrors.begin(), linkErrors.end());
         return errors;
@@ -142,7 +143,7 @@ namespace usd
     if (!modelPrim)
     {
       errors.push_back(UsdError(
-            UsdErrorCode::INVALID_PRIM_PATH,
+            gz::usd::UsdErrorCode::INVALID_PRIM_PATH,
             "Internal error: unable to find prim at path [" + _path
             + "], but a prim should exist at this path."));
       return errors;
@@ -151,13 +152,14 @@ namespace usd
     for (uint64_t i = 0; i < _model.JointCount(); ++i)
     {
       const auto joint = *(_model.JointByIndex(i));
-      const auto jointPath = std::string(_path + "/" + joint.Name());
+      const auto jointPath =
+        gz::usd::validPath(std::string(_path + "/" + joint.Name()));
       const auto jointErrors = ParseSdfJoint(joint, _stage, jointPath, _model,
             sdfLinkToUSDPath, _worldPath);
       if (!jointErrors.empty())
       {
         errors.push_back(UsdError(
-              UsdErrorCode::GZ_USD_TO_USD_PARSING_ERROR,
+              gz::usd::UsdErrorCode::GZ_USD_TO_USD_PARSING_ERROR,
               "Error parsing joint [" + joint.Name() + "]."));
         errors.insert(errors.end(), jointErrors.begin(), jointErrors.end());
         return errors;
@@ -168,7 +170,7 @@ namespace usd
         if (!pxr::UsdPhysicsArticulationRootAPI::Apply(modelPrim))
         {
           errors.push_back(UsdError(
-                UsdErrorCode::FAILED_PRIM_API_APPLY,
+                gz::usd::UsdErrorCode::FAILED_PRIM_API_APPLY,
                 "Unable to mark Xform at path [" + _path +
                 "] as a pxr::UsdPhysicsArticulationRootAPI. "
                 "Some features might not work."));
@@ -177,18 +179,6 @@ namespace usd
         {
           markedArticulationRoot = true;
         }
-      }
-    }
-
-    if (!markedArticulationRoot && !_model.Static())
-    {
-      if (!pxr::UsdPhysicsRigidBodyAPI::Apply(modelPrim))
-      {
-        errors.push_back(UsdError(
-          UsdErrorCode::FAILED_PRIM_API_APPLY,
-          "Internal error: unable to mark model at path [" +
-          modelPrim.GetPath().GetString() + "] as a rigid body."));
-        return errors;
       }
     }
 

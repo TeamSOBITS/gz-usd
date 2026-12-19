@@ -62,12 +62,12 @@ std::string findFileCb(const std::string &_input)
   return gz::testing::TestFile("sdf", _input);
 }
 
-/// \brief This function is used by common::addFindFileURICallback to
+/// \brief This function is used by gz::common::addFindFileURICallback to
 /// find the resources defined in the URI
 /// \param[in] _uri URI of the file to find
 /// \return The full path to the uri. Empty
 /// string is returned if the file could not be found.
-std::string FindResourceUri(const common::URI &_uri)
+std::string FindResourceUri(const gz::common::URI &_uri)
 {
   std::string prefix = _uri.Scheme();
   std::string suffix;
@@ -78,7 +78,7 @@ std::string FindResourceUri(const common::URI &_uri)
     suffix += _uri.Path().Str();
   suffix += _uri.Query().Str();
 
-  return findFileCb(common::copyFromUnixPath(suffix));
+  return findFileCb(gz::common::copyFromUnixPath(suffix));
 }
 
 /// \brief Compare the pose of a USD prim to a desired pose

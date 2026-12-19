@@ -40,19 +40,29 @@ namespace gz
   //
   namespace usd
   {
+    /// \brief Set the maximum friction coefficient exported to USD. Larger
+    /// values, e.g. ODE's "no slip" mu=100, are clamped to it.
+    /// \param[in] _maxFriction Maximum friction. 0.5 by default, the friction
+    /// of Isaac Lab's default ground plane.
+    void GZ_USD_VISIBLE SetMaxFriction(double _maxFriction);
+
     /// \brief Parse an SDF collision into a USD stage.
     /// \param[in] _collision The SDF collision to parse.
     /// \param[in] _stage The stage that should contain the USD representation
     /// of _collision.
     /// \param[in] _path The USD path of the parsed collision in _stage,
     /// which must be a valid USD path.
-    /// \return UsdErrors, which is a vector of UsdError objects.
+    /// \param[in] _rigidBody Whether the collision belongs to a rigid body
+    /// (i.e., non-static). Mesh collisions of rigid bodies use a convex
+    /// decomposition, while static ones keep the exact mesh.
+    /// \return gz::usd::UsdErrors, which is a vector of UsdError objects.
     /// Each UsdError includes an error code and message. An empty vector
     /// indicates no error.
-    UsdErrors ParseSdfCollision(
+    gz::usd::UsdErrors ParseSdfCollision(
         const sdf::Collision &_collision,
         pxr::UsdStageRefPtr &_stage,
-        const std::string &_path);
+        const std::string &_path,
+        bool _rigidBody);
   }
   }
 }

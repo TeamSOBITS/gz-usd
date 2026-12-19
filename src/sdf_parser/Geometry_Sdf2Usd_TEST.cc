@@ -16,6 +16,8 @@
  */
 
 #include <string>
+#include <utility>
+#include <vector>
 
 #include <gtest/gtest.h>
 
@@ -27,14 +29,19 @@
 // included.
 #pragma push_macro ("__DEPRECATED")
 #undef __DEPRECATED
+#include <pxr/base/gf/vec2f.h>
 #include <pxr/base/gf/vec3f.h>
 #include <pxr/base/vt/array.h>
 #include <pxr/usd/usdGeom/capsule.h>
 #include <pxr/usd/usdGeom/cube.h>
 #include <pxr/usd/usdGeom/cylinder.h>
 #include <pxr/usd/usdGeom/mesh.h>
+#include <pxr/usd/usdGeom/primvarsAPI.h>
 #include <pxr/usd/usdGeom/sphere.h>
 #include <pxr/usd/usdPhysics/collisionAPI.h>
+#include <pxr/usd/usdShade/materialBindingAPI.h>
+#include <pxr/usd/usdPhysics/meshCollisionAPI.h>
+#include <pxr/usd/usd/primRange.h>
 #include <pxr/usd/usd/stage.h>
 #pragma pop_macro ("__DEPRECATED")
 
@@ -94,7 +101,7 @@ TEST_F(UsdStageFixture, Ellipsoid)
   const auto world = root.WorldByIndex(0u);
 
   const auto worldPath = std::string("/" + world->Name());
-  const auto usdErrors = usd::ParseSdfWorld(*world, stage, worldPath);
+  const auto usdErrors = gz::usd::ParseSdfWorld(*world, stage, worldPath);
   EXPECT_TRUE(usdErrors.empty());
 
   const auto usdSphere = pxr::UsdGeomSphere::Define(
@@ -132,9 +139,9 @@ TEST_F(UsdStageFixture, Ellipsoid)
 /////////////////////////////////////////////////
 TEST_F(UsdStageFixture, Geometry)
 {
-  sdf::setFindCallback(usd::testing::findFileCb);
-  common::addFindFileURICallback(
-    std::bind(&usd::testing::FindResourceUri, std::placeholders::_1));
+  sdf::setFindCallback(gz::usd::testing::findFileCb);
+  gz::common::addFindFileURICallback(
+    std::bind(&gz::usd::testing::FindResourceUri, std::placeholders::_1));
 
   const auto path = gz::testing::TestFile("sdf", "basic_shapes.sdf");
   sdf::Root root;
@@ -144,7 +151,7 @@ TEST_F(UsdStageFixture, Geometry)
   const auto world = root.WorldByIndex(0u);
 
   const auto worldPath = std::string("/" + world->Name());
-  const auto usdErrors = usd::ParseSdfWorld(*world, stage, worldPath);
+  const auto usdErrors = gz::usd::ParseSdfWorld(*world, stage, worldPath);
   EXPECT_TRUE(usdErrors.empty());
 
   const auto worldPrim = this->stage->GetPrimAtPath(pxr::SdfPath(worldPath));
@@ -172,19 +179,40 @@ TEST_F(UsdStageFixture, Geometry)
   const auto groundPlaneGeometry = this->stage->GetPrimAtPath(
     pxr::SdfPath(groundPlaneGeometryPath));
   ASSERT_TRUE(groundPlaneGeometry);
-  const auto usdGroundPlane = pxr::UsdGeomCube(groundPlaneGeometry);
+  // the visual of a plane is a textured quad on top of the collision box
+  const auto usdGroundPlane = pxr::UsdGeomMesh(groundPlaneGeometry);
   ASSERT_TRUE(usdGroundPlane);
-  usdGroundPlane.GetSizeAttr().Get(&size);
-  EXPECT_DOUBLE_EQ(1.0, size);
-  auto scaleAttr =
-    groundPlaneGeometry.GetAttribute(pxr::TfToken("xformOp:scale"));
+  pxr::VtArray<pxr::GfVec3f> planePoints;
+  EXPECT_TRUE(usdGroundPlane.GetPointsAttr().Get(&planePoints));
+  ASSERT_EQ(4u, planePoints.size());
+  EXPECT_EQ(pxr::GfVec3f(-1, -2, 0.125), planePoints[0]);
+  EXPECT_EQ(pxr::GfVec3f(1, 2, 0.125), planePoints[2]);
+  pxr::VtArray<pxr::GfVec3f> planeNormals;
+  EXPECT_TRUE(usdGroundPlane.GetNormalsAttr().Get(&planeNormals));
+  ASSERT_EQ(4u, planeNormals.size());
+  EXPECT_EQ(pxr::GfVec3f(0, 0, 1), planeNormals[0]);
+  pxr::VtArray<int> planeCounts;
+  EXPECT_TRUE(usdGroundPlane.GetFaceVertexCountsAttr().Get(&planeCounts));
+  EXPECT_EQ(1u, planeCounts.size());
+  const auto planeSt =
+    pxr::UsdGeomPrimvarsAPI(usdGroundPlane).GetPrimvar(pxr::TfToken("st"));
+  ASSERT_TRUE(planeSt);
+  pxr::VtArray<pxr::GfVec2f> planeUvs;
+  EXPECT_TRUE(planeSt.Get(&planeUvs));
+  EXPECT_EQ(4u, planeUvs.size());
+  usdGroundPlane.GetExtentAttr().Get(&extent);
+  this->CheckExtent(extent, planePoints[0], planePoints[2]);
+  extent.clear();
+
+  // the collision keeps the thin box
+  const auto usdGroundPlaneCollision =
+    pxr::UsdGeomCube(groundPlaneCollisionGeometry);
+  ASSERT_TRUE(usdGroundPlaneCollision);
+  auto scaleAttr = groundPlaneCollisionGeometry.GetAttribute(
+    pxr::TfToken("xformOp:scale"));
   ASSERT_TRUE(scaleAttr);
   scaleAttr.Get(&scale);
-  EXPECT_EQ(pxr::GfVec3f(2, 4, 0.25), scale);
-  usd::testing::HasScaleXFormOp(groundPlaneGeometry);
-  usdGroundPlane.GetExtentAttr().Get(&extent);
-  this->CheckExtent(extent, pxr::GfVec3f(-0.5), pxr::GfVec3f(0.5));
-  extent.clear();
+  EXPECT_EQ(pxr::GfVec3f(1.4, 6.3, 0.25), scale);
 
   const std::string boxPath = worldPath + "/box";
   const std::string boxLinkPath = boxPath + "/link";
@@ -208,7 +236,7 @@ TEST_F(UsdStageFixture, Geometry)
   ASSERT_TRUE(scaleAttr);
   scaleAttr.Get(&scale);
   EXPECT_EQ(pxr::GfVec3f(1, 2, 3), scale);
-  usd::testing::HasScaleXFormOp(boxGeometry);
+  gz::usd::testing::HasScaleXFormOp(boxGeometry);
   usdCube.GetExtentAttr().Get(&extent);
   this->CheckExtent(extent, pxr::GfVec3f(-0.5), pxr::GfVec3f(0.5));
   extent.clear();
@@ -300,7 +328,7 @@ TEST_F(UsdStageFixture, Geometry)
   ASSERT_TRUE(scaleAttr);
   scaleAttr.Get(&scale);
   EXPECT_EQ(pxr::GfVec3f(1.2, 2.3, 3.4), scale);
-  usd::testing::HasScaleXFormOp(meshGeometry);
+  gz::usd::testing::HasScaleXFormOp(meshGeometry);
   const auto usdMesh = pxr::UsdGeomMesh(meshGeometry);
   ASSERT_TRUE(usdMesh);
   usdMesh.GetExtentAttr().Get(&extent);
@@ -326,4 +354,79 @@ TEST_F(UsdStageFixture, Geometry)
   pxr::TfToken subdivisionScheme;
   usdMesh.GetSubdivisionSchemeAttr().Get(&subdivisionScheme);
   EXPECT_EQ(pxr::TfToken("none"), subdivisionScheme);
+}
+
+/////////////////////////////////////////////////
+TEST_F(UsdStageFixture, MeshCollisionApproximation)
+{
+  const auto testFile = gz::testing::TestFile("sdf", "mesh_collision.sdf");
+
+  sdf::Root root;
+  ASSERT_TRUE(gz::testing::LoadSdfFile(testFile, root));
+  ASSERT_EQ(1u, root.WorldCount());
+  const auto world = root.WorldByIndex(0u);
+
+  const auto worldPath = std::string("/" + world->Name());
+  const auto usdErrors = gz::usd::ParseSdfWorld(*world, stage, worldPath);
+  EXPECT_TRUE(usdErrors.empty());
+
+  const std::vector<std::pair<std::string, pxr::TfToken>> models = {
+    {"static_mesh", pxr::TfToken("none")},
+    {"dynamic_mesh", pxr::TfToken("convexDecomposition")}};
+  for (const auto &[name, approximation] : models)
+  {
+    const auto meshPrim = this->stage->GetPrimAtPath(pxr::SdfPath(
+      worldPath + "/" + name + "/link/collision/geometry/Cube"));
+    ASSERT_TRUE(meshPrim);
+    EXPECT_TRUE(meshPrim.HasAPI<pxr::UsdPhysicsCollisionAPI>());
+    ASSERT_TRUE(meshPrim.HasAPI<pxr::UsdPhysicsMeshCollisionAPI>());
+
+    pxr::TfToken value;
+    EXPECT_TRUE(pxr::UsdPhysicsMeshCollisionAPI(meshPrim)
+        .GetApproximationAttr().Get(&value));
+    EXPECT_EQ(approximation, value);
+  }
+
+  // collision-only meshes do not get visual materials
+  for (const auto &prim : this->stage->Traverse())
+  {
+    EXPECT_EQ(std::string::npos,
+        prim.GetPath().GetName().find("Material_"));
+  }
+}
+
+/////////////////////////////////////////////////
+TEST_F(UsdStageFixture, MeshWithoutMaterial)
+{
+  sdf::setFindCallback(gz::usd::testing::findFileCb);
+  gz::common::addFindFileURICallback(
+    std::bind(&gz::usd::testing::FindResourceUri, std::placeholders::_1));
+  const auto testFile = gz::testing::TestFile("sdf", "mesh_no_material.sdf");
+
+  sdf::Root root;
+  ASSERT_TRUE(gz::testing::LoadSdfFile(testFile, root));
+  const auto world = root.WorldByIndex(0u);
+
+  const auto worldPath = std::string("/" + world->Name());
+  const auto usdErrors = gz::usd::ParseSdfWorld(*world, stage, worldPath);
+  EXPECT_TRUE(usdErrors.empty());
+
+  // STL submeshes have no material: meshes exist without a visual material
+  const auto link = worldPath + "/stl_model/link";
+  for (const auto &part : {"/visual/geometry", "/collision/geometry"})
+  {
+    const auto geometry = this->stage->GetPrimAtPath(
+      pxr::SdfPath(link + part));
+    ASSERT_TRUE(geometry);
+    ASSERT_FALSE(geometry.GetChildren().empty());
+    for (const auto &child : geometry.GetChildren())
+    {
+      EXPECT_TRUE(child.IsA<pxr::UsdGeomMesh>());
+      // collisions may still bind their physics material
+      const auto bound =
+        pxr::UsdShadeMaterialBindingAPI(child).ComputeBoundMaterial();
+      EXPECT_EQ(std::string::npos,
+          bound.GetPath().GetName().find("Material_"));
+    }
+  }
 }

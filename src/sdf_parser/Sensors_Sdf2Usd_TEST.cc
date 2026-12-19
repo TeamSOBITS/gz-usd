@@ -60,9 +60,9 @@ class UsdStageFixture : public::testing::Test
 /////////////////////////////////////////////////
 TEST_F(UsdStageFixture, Sensors)
 {
-  sdf::setFindCallback(usd::testing::findFileCb);
-  common::addFindFileURICallback(
-    std::bind(&usd::testing::FindResourceUri, std::placeholders::_1));
+  sdf::setFindCallback(gz::usd::testing::findFileCb);
+  gz::common::addFindFileURICallback(
+    std::bind(&gz::usd::testing::FindResourceUri, std::placeholders::_1));
 
   const auto path = gz::testing::TestFile("sdf", "usd_sensors.sdf");
   sdf::Root root;
@@ -72,7 +72,7 @@ TEST_F(UsdStageFixture, Sensors)
   auto world = root.WorldByIndex(0u);
 
   const auto worldPath = std::string("/" + world->Name());
-  auto usdErrors = usd::ParseSdfWorld(*world, stage, worldPath);
+  auto usdErrors = gz::usd::ParseSdfWorld(*world, stage, worldPath);
   EXPECT_TRUE(usdErrors.empty());
 
   auto worldPrim = this->stage->GetPrimAtPath(pxr::SdfPath(worldPath));

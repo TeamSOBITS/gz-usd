@@ -85,7 +85,7 @@ class UsdJointStageFixture : public::testing::Test
 
     this->modelPath =
       std::string(this->worldPath.GetString() + "/" + this->model->Name());
-    const auto errors = usd::ParseSdfModel(
+    const auto errors = gz::usd::ParseSdfModel(
       *(this->model), this->stage,
       this->modelPath, this->worldPath);
     EXPECT_TRUE(errors.empty());
@@ -137,7 +137,7 @@ class UsdJointStageFixture : public::testing::Test
               const math::Pose3d &_targetParentPose,
               const math::Pose3d &_targetChildPose) const
   {
-    // helper function to compare USD position to ignition::math position
+    // helper function to compare USD position to gz::math position
     auto validatePos =
       [](const pxr::GfVec3f &_usdPos,
           const math::Vector3d &_targetPos)
@@ -147,7 +147,7 @@ class UsdJointStageFixture : public::testing::Test
         EXPECT_FLOAT_EQ(_usdPos[2], static_cast<float>(_targetPos.Z()));
       };
 
-    // helper function to compare USD rotation to ignition::math quaternion
+    // helper function to compare USD rotation to gz::math quaternion
     auto validateRot =
       [](const pxr::GfQuatf &_usdRot,
           const math::Quaterniond &_targetRot)
@@ -277,19 +277,19 @@ TEST_F(UsdJointStageFixture, RevoluteJoints)
 
     // make sure joint is pointing to the proper parent/child links
     this->CheckParentLinkPath(&usdRevoluteJoint,
-        this->modelPath + "/" + sdfJoint->ParentLinkName());
+        this->modelPath + "/" + sdfJoint->ParentName());
     this->CheckChildLinkPath(&usdRevoluteJoint,
-        this->modelPath + "/" + sdfJoint->ChildLinkName());
+        this->modelPath + "/" + sdfJoint->ChildName());
 
     // check joint's pose w.r.t. parent and child links
     math::Pose3d parentToJointPose;
     auto poseErrors = sdfJoint->SemanticPose().Resolve(parentToJointPose,
-          sdfJoint->ParentLinkName());
+          sdfJoint->ParentName());
     EXPECT_TRUE(poseErrors.empty());
     poseErrors.clear();
     math::Pose3d childToJointPose;
     poseErrors = sdfJoint->SemanticPose().Resolve(childToJointPose,
-          sdfJoint->ChildLinkName());
+          sdfJoint->ChildName());
     EXPECT_TRUE(poseErrors.empty());
     this->CheckRelativeLinkPoses(&usdRevoluteJoint, parentToJointPose,
         childToJointPose);
@@ -314,7 +314,7 @@ TEST_F(UsdJointStageFixture, RevoluteJoints)
     float usdDamping;
     EXPECT_TRUE(dampingAttr.Get(&usdDamping));
     EXPECT_FLOAT_EQ(usdDamping,
-        static_cast<float>(sdfJoint->Axis()->Damping()));
+        static_cast<float>(sdfJoint->Axis()->Damping() * GZ_DTOR(1.0)));
 
     // check stiffness
     const auto stiffnessAttr =
@@ -323,15 +323,13 @@ TEST_F(UsdJointStageFixture, RevoluteJoints)
     float usdStiffness;
     EXPECT_TRUE(stiffnessAttr.Get(&usdStiffness));
     EXPECT_FLOAT_EQ(usdStiffness,
-        static_cast<float>(sdfJoint->Axis()->Stiffness()));
+        static_cast<float>(sdfJoint->Axis()->SpringStiffness() *
+          GZ_DTOR(1.0)));
 
-    // check max force/effort
+    // the default effort (-1) must not become a max force
     const auto maxForceAttr =
       prim.GetAttribute(pxr::TfToken(driveApiAttrPrefix + "maxForce"));
-    ASSERT_TRUE(maxForceAttr);
-    float usdForce;
-    EXPECT_TRUE(maxForceAttr.Get(&usdForce));
-    EXPECT_FLOAT_EQ(usdForce, static_cast<float>(sdfJoint->Axis()->Effort()));
+    EXPECT_TRUE(!maxForceAttr || !maxForceAttr.HasAuthoredValue());
 
     checkedJoints++;
   }
@@ -343,6 +341,53 @@ TEST_F(UsdJointStageFixture, RevoluteJoints)
     this->stage->GetPrimAtPath(pxr::SdfPath(this->modelPath));
   ASSERT_TRUE(modelPrim);
   EXPECT_TRUE(modelPrim.HasAPI<pxr::UsdPhysicsArticulationRootAPI>());
+}
+
+/////////////////////////////////////////////////
+TEST_F(UsdJointStageFixture, RevoluteJointWithoutDynamicsHasNoDrive)
+{
+  this->GenerateUSD(gz::testing::TestFile("sdf", "revolute_no_drive.sdf"));
+
+  int checkedJoints = 0;
+  for (const auto & prim : this->stage->Traverse())
+  {
+    if (!prim.IsA<pxr::UsdPhysicsRevoluteJoint>())
+      continue;
+
+    EXPECT_FALSE(prim.HasAPI<pxr::UsdPhysicsDriveAPI>(
+          pxr::TfToken("angular")));
+
+    const auto usdJoint =
+      pxr::UsdPhysicsRevoluteJoint::Get(this->stage, prim.GetPath());
+    const auto *axis = this->model->JointByIndex(0)->Axis();
+    this->VerifyJointLimits(usdJoint,
+        static_cast<float>(axis->Lower()),
+        static_cast<float>(axis->Upper()),
+        true);
+    checkedJoints++;
+  }
+  EXPECT_EQ(checkedJoints, 1);
+}
+
+/////////////////////////////////////////////////
+TEST_F(UsdJointStageFixture, RevoluteDriveGainsArePerDegree)
+{
+  this->GenerateUSD(gz::testing::TestFile("sdf", "revolute_drive.sdf"));
+
+  const auto prim = this->stage->GetPrimAtPath(
+    pxr::SdfPath(this->modelPath + "/hinge"));
+  ASSERT_TRUE(prim);
+  ASSERT_TRUE(prim.HasAPI<pxr::UsdPhysicsDriveAPI>(pxr::TfToken("angular")));
+
+  const auto drive =
+    pxr::UsdPhysicsDriveAPI::Get(prim, pxr::TfToken("angular"));
+  float value;
+  EXPECT_TRUE(drive.GetDampingAttr().Get(&value));
+  EXPECT_NEAR(0.05236f, value, 1e-5);
+  EXPECT_TRUE(drive.GetStiffnessAttr().Get(&value));
+  EXPECT_NEAR(0.034907f, value, 1e-5);
+  EXPECT_TRUE(drive.GetMaxForceAttr().Get(&value));
+  EXPECT_FLOAT_EQ(50.0f, value);
 }
 
 /////////////////////////////////////////////////
@@ -371,7 +416,7 @@ TEST_F(UsdJointStageFixture, JointParentIsWorld)
     // The parent in this test should be the world
     this->CheckParentLinkPath(&usdFixedJoint, this->worldPath.GetString());
     this->CheckChildLinkPath(&usdFixedJoint,
-        this->modelPath + "/" + sdfJoint->ChildLinkName());
+        this->modelPath + "/" + sdfJoint->ChildName());
 
     // check joint's pose w.r.t. parent and child links. For this test case,
     // we need to get the joint pose w.r.t. the world
@@ -386,7 +431,7 @@ TEST_F(UsdJointStageFixture, JointParentIsWorld)
     poseErrors.clear();
     math::Pose3d childToJointPose;
     poseErrors = sdfJoint->SemanticPose().Resolve(childToJointPose,
-          sdfJoint->ChildLinkName());
+          sdfJoint->ChildName());
     EXPECT_TRUE(poseErrors.empty());
     this->CheckRelativeLinkPoses(&usdFixedJoint, worldToJointPose,
         childToJointPose);
@@ -452,19 +497,19 @@ TEST_F(UsdJointStageFixture, BallPrismaticJoint)
 
     // make sure joint is pointing to the proper parent/child links
     this->CheckParentLinkPath(&usdJoint,
-        this->modelPath + "/" + sdfJoint->ParentLinkName());
+        this->modelPath + "/" + sdfJoint->ParentName());
     this->CheckChildLinkPath(&usdJoint,
-        this->modelPath + "/" + sdfJoint->ChildLinkName());
+        this->modelPath + "/" + sdfJoint->ChildName());
 
     // check joint's pose w.r.t. parent and child links
     math::Pose3d parentToJointPose;
     auto poseErrors = sdfJoint->SemanticPose().Resolve(parentToJointPose,
-          sdfJoint->ParentLinkName());
+          sdfJoint->ParentName());
     EXPECT_TRUE(poseErrors.empty());
     poseErrors.clear();
     math::Pose3d childToJointPose;
     poseErrors = sdfJoint->SemanticPose().Resolve(childToJointPose,
-          sdfJoint->ChildLinkName());
+          sdfJoint->ChildName());
     EXPECT_TRUE(poseErrors.empty());
     this->CheckRelativeLinkPoses(&usdJoint, parentToJointPose,
         childToJointPose);
@@ -474,5 +519,5 @@ TEST_F(UsdJointStageFixture, BallPrismaticJoint)
 }
 
 // TODO(adlarkin) Add a test case for a revolute joint with the axis being "y".
-// This is a special case; see the usd::SetUSDJointPose method in
+// This is a special case; see the gz::usd::SetUSDJointPose method in
 // usd/src/sdf_parser/Joint.cc for how this is handled

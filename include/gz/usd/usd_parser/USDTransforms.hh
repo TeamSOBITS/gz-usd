@@ -38,7 +38,7 @@
 
 #include <gz/usd/config.hh>
 #include "sdf/system_util.hh"
-#include "gz/usd/Export.hh"
+#include "gz/gz_usd/Export.hh"
 #include "gz/usd/UsdError.hh"
 #include "USDData.hh"
 

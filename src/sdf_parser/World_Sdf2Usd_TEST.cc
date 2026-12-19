@@ -67,7 +67,7 @@ TEST_F(UsdStageFixture, World)
   auto world = root.WorldByIndex(0u);
 
   const auto worldPath = std::string("/" + world->Name());
-  auto usdErrors = usd::ParseSdfWorld(*world, stage, worldPath);
+  auto usdErrors = gz::usd::ParseSdfWorld(*world, stage, worldPath);
   EXPECT_TRUE(usdErrors.empty());
 
   // check top-level stage information
@@ -86,6 +86,7 @@ TEST_F(UsdStageFixture, World)
   // were parsed correctly
   auto worldPrim = this->stage->GetPrimAtPath(pxr::SdfPath(worldPath));
   ASSERT_TRUE(worldPrim);
+  EXPECT_EQ(worldPrim, this->stage->GetDefaultPrim());
   auto physicsScene = pxr::UsdPhysicsScene::Get(this->stage,
       pxr::SdfPath(worldPath + "/physics"));
   ASSERT_TRUE(physicsScene);
@@ -95,4 +96,29 @@ TEST_F(UsdStageFixture, World)
   float gravityMagnitudeVal;
   EXPECT_TRUE(physicsScene.GetGravityMagnitudeAttr().Get(&gravityMagnitudeVal));
   EXPECT_FLOAT_EQ(gravityMagnitudeVal, 9.8f);
+}
+
+/////////////////////////////////////////////////
+TEST_F(UsdStageFixture, NamesWithInvalidCharacters)
+{
+  const auto path = gz::testing::TestFile("sdf", "hash_name.sdf");
+  sdf::Root root;
+  ASSERT_TRUE(gz::testing::LoadSdfFile(path, root));
+  auto world = root.WorldByIndex(0u);
+
+  auto usdErrors = gz::usd::ParseSdfWorld(*world, stage, "/hash_world");
+  EXPECT_TRUE(usdErrors.empty());
+
+  const auto model = this->stage->GetPrimAtPath(
+    pxr::SdfPath("/hash_world/living_room_long_table"));
+  ASSERT_TRUE(model);
+  const auto value = model.GetCustomDataByKey(pxr::TfToken("sdf:name"));
+  ASSERT_TRUE(value.IsHolding<std::string>());
+  EXPECT_EQ("living_room#long_table", value.Get<std::string>());
+
+  const auto link = this->stage->GetPrimAtPath(
+    pxr::SdfPath("/hash_world/living_room_long_table/top_link"));
+  ASSERT_TRUE(link);
+  EXPECT_TRUE(this->stage->GetPrimAtPath(pxr::SdfPath(
+    "/hash_world/living_room_long_table/top_link/col_1")));
 }

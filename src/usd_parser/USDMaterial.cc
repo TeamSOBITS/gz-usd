@@ -15,6 +15,7 @@
  *
 */
 
+#include <filesystem>
 #include <string>
 #include "USDMaterial.hh"
 
@@ -39,21 +40,21 @@ namespace gz
   /// \param[inout] _dest The destination for the copy of _ori. If _dest
   /// represents a file that already exists, a unique numeric suffix in the
   /// form of _<number> will be appended to the end of the file name.
-  /// \return A list of UsdErrors. An empty list means no errors
+  /// \return A list of gz::usd::UsdErrors. An empty list means no errors
   ///  occurred when copying _ori to _dest
-  UsdErrors copyFile(const std::string &_ori, std::string &_dest)
+  gz::usd::UsdErrors copyFile(const std::string &_ori, std::string &_dest)
   {
-    UsdErrors errors;
-    if (common::exists(_ori))
+    gz::usd::UsdErrors errors;
+    if (gz::common::exists(_ori))
     {
       // If the file exists then we append a number suffix to the destination
       // file
       // For example:
       // /bar/foo.extension
       // /bar/foo_X.extension
-      if (common::exists(_dest))
+      if (gz::common::exists(_dest))
       {
-        const std::string parentPath = common::parentPath(_dest);
+        const std::string parentPath = gz::common::parentPath(_dest);
         std::string::size_type fileExtensionIndex = _dest.rfind(".");
         if (fileExtensionIndex == std::string::npos)
         {
@@ -66,7 +67,7 @@ namespace gz
 
         const std::string fileExtension = _dest.substr(fileExtensionIndex);
         std::string fileNameWithoutExtension =
-          common::basename(_dest);
+          gz::common::basename(_dest);
         size_t pos = fileNameWithoutExtension.find(fileExtension);
         if (pos != std::string::npos)
         {
@@ -74,9 +75,9 @@ namespace gz
           fileNameWithoutExtension.erase(pos, fileExtension.length());
         }
         int index = 0;
-        while (common::exists(_dest))
+        while (gz::common::exists(_dest))
         {
-          _dest = common::joinPaths(
+          _dest = gz::common::joinPaths(
             parentPath,
             fileNameWithoutExtension + "_" + std::to_string(index) +
             fileExtension);
@@ -84,10 +85,10 @@ namespace gz
         }
       }
 
-      std::string baseName = common::basename(_dest);
-      std::string pathDest = common::replaceAll(_dest, baseName, "");
-      common::createDirectories(pathDest);
-      if (!common::copyFile(_ori, _dest))
+      std::string baseName = gz::common::basename(_dest);
+      std::string pathDest = gz::common::replaceAll(_dest, baseName, "");
+      gz::common::createDirectories(pathDest);
+      if (!gz::common::copyFile(_ori, _dest))
       {
         errors.emplace_back(
             sdf::Error(sdf::ErrorCode::FILE_READ, "Unable to copy the file ["
@@ -101,6 +102,37 @@ namespace gz
             "] does not exist"));
     }
     return errors;
+  }
+
+  /// \brief Copy a texture next to the output, where the material refers
+  /// to it.
+  /// The source is the resolved asset path, else a file with the same name in
+  /// the search paths. A relative asset path is kept; an absolute one (for
+  /// example in a flattened stage) becomes materials/textures/<file name>.
+  /// \param[in] _asset Texture asset path of the shader input
+  /// \param[out] _dest Path the material should use
+  /// \return A list of gz::usd::UsdErrors, empty when the copy succeeded
+  gz::usd::UsdErrors copyTexture(const pxr::SdfAssetPath &_asset,
+      std::string &_dest)
+  {
+    const std::string authored = _asset.GetAssetPath();
+    std::string source = _asset.GetResolvedPath();
+    if (source.empty() || !gz::common::exists(source))
+      source = gz::common::findFile(gz::common::basename(authored), false);
+    if (gz::common::isRelativePath(authored))
+      _dest = authored;
+    else
+      _dest = gz::common::joinPaths(
+        "materials", "textures", gz::common::basename(authored));
+    // Materials sharing a texture refer to one copy
+    std::error_code ec;
+    if (gz::common::exists(_dest) && gz::common::exists(source) &&
+        std::filesystem::file_size(_dest, ec) ==
+        std::filesystem::file_size(source, ec) && !ec)
+    {
+      return {};
+    }
+    return copyFile(source, _dest);
   }
 
   /// \brief Helper method for getting an asset path
@@ -118,10 +150,10 @@ namespace gz
   }
 
   /////////////////////////////////////////////////
-  UsdErrors ParseMaterial(
+  gz::usd::UsdErrors ParseMaterial(
     const pxr::UsdPrim &_prim, sdf::Material &_material)
   {
-    UsdErrors errors;
+    gz::usd::UsdErrors errors;
     // if the prim is a Geom then get the color values
     if (_prim.IsA<pxr::UsdGeomGprim>())
     {
@@ -184,12 +216,8 @@ namespace gz
             {
               pxr::SdfAssetPath materialPath =
                 assetPath(pxr::TfToken("diffuse_texture"), variantShader);
-              std::string fullAlbedoName =
-                common::findFile(common::basename(
-                  materialPath.GetAssetPath()), false);
-              std::string dest = materialPath.GetAssetPath();
-              UsdErrors errorCopy = copyFile(
-                fullAlbedoName, dest);
+              std::string dest;
+              auto errorCopy = copyTexture(materialPath, dest);
               if (!errorCopy.empty())
               {
                 errors.insert(errors.end(), errorCopy.begin(), errorCopy.end());
@@ -208,11 +236,8 @@ namespace gz
             {
               pxr::SdfAssetPath materialPath =
                 assetPath(pxr::TfToken("normalmap_texture"), variantShader);
-              std::string fullNormalName =
-                common::findFile(common::basename(
-                  materialPath.GetAssetPath()), false);
-              std::string dest = materialPath.GetAssetPath();
-              auto errorCopy = copyFile(fullNormalName, dest);
+              std::string dest;
+              auto errorCopy = copyTexture(materialPath, dest);
               if (!errorCopy.empty())
               {
                 errors.insert(errors.end(), errorCopy.begin(), errorCopy.end());
@@ -225,11 +250,8 @@ namespace gz
             {
               pxr::SdfAssetPath materialPath = assetPath(
                   pxr::TfToken("reflectionroughness_texture"), variantShader);
-              std::string fullRoughnessName =
-                common::findFile(common::basename(
-                  materialPath.GetAssetPath()), false);
-              std::string dest = materialPath.GetAssetPath();
-              auto errorCopy = copyFile(fullRoughnessName, dest);
+              std::string dest;
+              auto errorCopy = copyTexture(materialPath, dest);
               if (!errorCopy.empty())
               {
                 errors.insert(errors.end(), errorCopy.begin(), errorCopy.end());
@@ -242,11 +264,8 @@ namespace gz
             {
               pxr::SdfAssetPath materialPath = assetPath(
                   pxr::TfToken("metallic_texture"), variantShader);
-              std::string fullMetalnessName =
-                common::findFile(common::basename(
-                  materialPath.GetAssetPath()), false);
-              std::string dest = materialPath.GetAssetPath();
-              auto errorCopy = copyFile(fullMetalnessName, dest);
+              std::string dest;
+              auto errorCopy = copyTexture(materialPath, dest);
               if (!errorCopy.empty())
               {
                 errors.insert(errors.end(), errorCopy.begin(), errorCopy.end());

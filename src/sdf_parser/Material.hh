@@ -29,6 +29,8 @@
 #include <pxr/usd/usdShade/material.h>
 #pragma pop_macro ("__DEPRECATED")
 
+#include <string>
+
 #include "sdf/Material.hh"
 #include "gz/usd/UsdError.hh"
 #include <gz/usd/config.hh>
@@ -45,13 +47,28 @@ namespace gz
     /// \param[in] _stage The stage that should contain the USD representation
     /// of _material.
     /// \param[out] _materialPath USD Material path
-    /// \return UsdErrors, which is a list of UsdError objects.
+    /// \return gz::usd::UsdErrors, which is a list of UsdError objects.
     /// This list is empty if no errors occurred when parsing _materialSdf its
     /// USD representation
-    UsdErrors ParseSdfMaterial(
+    gz::usd::UsdErrors GZ_USD_VISIBLE ParseSdfMaterial(
         const sdf::Material *_materialSdf,
         pxr::UsdStageRefPtr &_stage,
         pxr::SdfPath &_materialPath);
+
+    /// \brief Set the directory that contains the output USD file. Textures
+    /// are copied to <dir>/materials/textures while the asset paths written
+    /// in the stage stay relative to the stage.
+    /// \param[in] _dir Output directory. Empty means the current directory.
+    void GZ_USD_VISIBLE SetTextureOutputDir(const std::string &_dir);
+
+    /// \brief Get the directory set with SetTextureOutputDir.
+    /// \return The output directory
+    const std::string GZ_USD_VISIBLE &TextureOutputDir();
+
+    /// \brief Get the location where a texture file should be written.
+    /// \param[in] _name File name with extension
+    /// \return <output dir>/materials/textures/<_name>
+    std::string GZ_USD_VISIBLE TextureFilePath(const std::string &_name);
   }
   }
 }

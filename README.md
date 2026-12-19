@@ -1,187 +1,147 @@
-# gz-usd | SDF ↔ USD converter
+# TeamSOBITS fork
+
+Fork of [gazebosim/gz-usd](https://github.com/gazebosim/gz-usd) used by
+[sobits_sim_worlds](https://github.com/TeamSOBITS/sobits_sim_worlds) to export Gazebo worlds and models to
+Isaac Sim (`sdf2usd`, via `scripts/export_sim_formats.py`) and to bring SimReady/USD assets back to Gazebo (`usd2sdf`,
+via `scripts/import_simready.py`). Branch `main` holds the fork: upstream `main` as of 2024-10-03 (#34) plus the changes below; the newer upstream
+commits (#49 empty texture inputs, #50 mesh deduplication) are not merged yet.
+Exported USD is checked in Isaac Sim 6.1 and 6.2.
+
+Changes on top of upstream:
+
+`sdf2usd`
+- `model://` URIs resolved from `--model-path` (repeatable), `SDF_PATH` and `GZ_SIM_RESOURCE_PATH`.
+- Textures written next to the output (embedded ones extracted, embedded normal maps exported); a `UsdPreviewSurface`
+  network next to the MDL shader; metalness defaults to 0; `MaterialBindingAPI` applied before binding; no material
+  conversion for collision meshes; submeshes without a material or with a duplicate name no longer fail or overwrite.
+- Physics: links are the rigid bodies (not the model prim), `MeshCollisionAPI` on mesh collisions, physics materials
+  from ODE `mu` and `<bounce>`, friction clamped by `--max-friction` (default 0.5, Isaac Lab's ground plane), revolute
+  drive gains converted from per radian to per degree and only added when damping or spring is set.
+- Lights: directional and spot lights oriented from `<direction>` with their color; intensities scaled to Isaac Sim
+  defaults, adjustable with `--light-intensity-scale`.
+- Stage: default prim set, `Looks` scope inside it, up axis and units on model files, every character outside
+  `[A-Za-z0-9_]` sanitized in prim paths, visual planes exported as a quad mesh with UVs.
+- Builds against OpenUSD 24.08 and 25.05 (CMake 3.28).
+
+`usd2sdf`
+- Traverses instance proxies; copies textures from resolved asset paths; COLLADA meshes keep their albedo texture;
+  face-varying and indexed texture coordinates and normals.
+- Rigid bodies below the model prim become links, with mass from their colliders; collision mesh simplified from
+  `physics:approximation`; a mesh with subsets collides as a whole; collision friction from the bound physics material.
+
+Build (as used by sobits_sim_worlds, OpenUSD 25.05 installed to `/opt/openusd-25.05` with the steps under Requirements):
+
+```bash
+git clone https://github.com/TeamSOBITS/gz-usd.git && cd gz-usd
+export USD_PATH=/opt/openusd-25.05 GZ_VERSION=harmonic
+export LD_LIBRARY_PATH=$USD_PATH/lib:$LD_LIBRARY_PATH CMAKE_PREFIX_PATH=$USD_PATH:$CMAKE_PREFIX_PATH
+cmake -S . -B build-2505 -DCMAKE_BUILD_TYPE=Release && cmake --build build-2505 -j
+# sobits_sim_worlds picks the binaries up from SDF2USD_BIN / USD2SDF_BIN=<path>/gz-usd/build-2505/bin/{sdf2usd,usd2sdf}
+```
+
+The rest of this README is upstream's.
+
+Gazebo version | Branch
+-- | --
+Fortress | [fortress](https://github.com/gazebosim/gz-usd/tree/fortress) |
+Garden and higher versions | [garden](https://github.com/gazebosim/gz-usd/tree/garden) |
+Harmonic and higher versions | [main](https://github.com/gazebosim/gz-usd) |
 
 USD is a high-performance extensible software platform for collaboratively constructing animated 3D
 scenes, designed to meet the needs of large-scale film and visual effects production.
 
 This repo provides tools to convert between SDF and USD files.
 
-> [!CAUTION]
-> This converter has been only tested on Ubuntu 20.04. It is expected to work as well on Ubuntu 22.04
 **USD requires CMAKE 3.12; this package is available from Ubuntu 20.04**
 
-## Tutorials
+# Tutorials
 
 If you have already installed `gz-usd` you might want to visit [the tutorial section](./tutorials/README.md).
 
-## Limitations
-Before using this package, please be aware of the current limitations.
+# Requirements
 
-- Textures cannot be imported directly
-- Relative path fails frequently, so absolute paths are advisable​.
-- Inertial parameters are not imported directly.
-- COLLADA files which counts with multiple `polylist` sections might be ommited and selected only one.
-- Parsed configurations are not supported. You will have to merge everything into only one .std file.
-- Objects which are dowloaded via [app.gazebosim.org](app.gazebosim.org) might not work.
+You will need all of the dependencies for sdformat, along with the following additional dependencies:
+* [USD](https://github.com/PixarAnimationStudios/OpenUSD#getting-and-building-the-code):
+    Supported versions are OpenUSD 24.08 and 25.05.
+    The exported USD loads unchanged in Isaac Sim 6.1 and 6.2 (OpenUSD 25.11 / 26.08 at runtime; validated 2026-10-21).
+    Note: USD support is only available when building sdformat from source. USD requires CMAKE 3.12 this package is available from Ubuntu 20.0.
 
-## Requirements
-
-You will need all of the dependencies for sdformat, along with the following additional dependencies
-
-| System  | Version |
-| ------------- | ------------- |
-| Ubuntu | 20.04 (Focal Fossa) |
-| Gazebo | Garden |
-| Cmake | >=3.12 |
-| OpenUSD | v21.11 |
-
-Here you have more detailed instructions about how to setup your environment.
-
-* [Gazebo Garden](https://gazebosim.org/docs/garden/install_ubuntu):
-
-> [!NOTE]  
-> You can follow the [official instructions](https://gazebosim.org/docs/garden/install_ubuntu) as well.
-
-1. Install some necessary tools.
+    Clone the USD repository
     ```bash
-    $ sudo apt-get update
-    $ sudo apt-get install lsb-release wget gnupg
+    git clone --depth 1 -b v24.08 https://github.com/PixarAnimationStudios/OpenUSD.git  # or -b v25.05
     ```
 
-2. Install Gazebo Garden.
-    ```bash
-    $ sudo wget https://packages.osrfoundation.org/gazebo.gpg -O /usr/share/keyrings/pkgs-osrf-archive-keyring.gpg
-    $ echo "deb [arch=$(dpkg --print-architecture) signed-by=/usr/share/keyrings/pkgs-osrf-archive-keyring.gpg] http://packages.osrfoundation.org/gazebo/ubuntu-stable $(lsb_release -cs) main" | sudo tee /etc/apt/sources.list.d/gazebo-stable.list > /dev/null
-    $ sudo apt-get update
-    $ sudo apt-get install gz-garden
-    ```
-
-* [OpenUSD](https://github.com/PixarAnimationStudios/OpenUSD/releases/tag/v21.11):
-
-> [!IMPORTANT]  
-> USD requires at least CMAKE 3.12 to compile it.
-
-> [!NOTE]  
-> You can follow the [official instructions](https://github.com/PixarAnimationStudios/OpenUSD/tree/v21.11#getting-and-building-the-code) as well.
-
-1. Clone the USD repository.
-    ```bash
-    $ git clone --depth 1 -b v21.11 https://github.com/PixarAnimationStudios/OpenUSD
-    ```
-
-2. Install dependencies to compile OpenUSD.
+    Install dependencies not managed by the build script
 
     ```bash
-    $ sudo apt install -y python3-opengl cmake libglu1-mesa-dev freeglut3-dev mesa-common-dev
-    $ python3 -m pip install pyside2
+    sudo apt install libpyside2-dev python3-opengl cmake libglu1-mesa-dev freeglut3-dev mesa-common-dev
     ```
-3. Use the build script to compile USD.
+    Define an environment variable `USD_PATH` to encode the install directory.
+    ```bash
+    export USD_PATH=<install_dir>
+    ```
+    Use the build script to compile USD. In order to speed up compilation, it is recommended to disable unneeded components.
+    ```bash
+    cd USD
+    python3 build_scripts/build_usd.py --build-variant release --no-tests --no-examples --no-imaging --onetbb --no-tutorials --no-docs --no-python $USD_PATH
+    ```
+    `--onetbb`, `--no-python` and `--no-imaging` are used for both 24.08 and 25.05.
+
+    For more information regarding the build options, see the USD docs at https://github.com/PixarAnimationStudios/OpenUSD/#getting-and-building-the-code.
+
+    Add USD to system paths
 
     ```bash
-    $ python3 OpenUSD/build_scripts/build_usd.py --build-variant release --no-tests --no-examples --no-tutorials --no-docs --no-python -j$(($(grep -c "^processor" /proc/cpuinfo) - 1)) <install_dir>
-    or: $ python3 OpenUSD/build_scripts/build_usd.py <install_dir>
+    export PATH=$USD_PATH/bin:$PATH
+    export LD_LIBRARY_PATH=$USD_PATH/lib:$LD_LIBRARY_PATH
+    export CMAKE_PREFIX_PATH=$USD_PATH:$CMAKE_PREFIX_PATH
     ```
+* [gz-usd](https://github.com/gazebosim/gz-usd)
+* [sdformat](https://github.com/gazebosim/sdformat)
 
-> [!TIP]  
-> In order to speed up compilation, it is recommended to disable unneeded components.
+# Setup
 
-> [!NOTE]  
-> If your system collapses during compilation, try reducing the number of cores in the `-j/--jobs` flag.
+Build `gz-usd`. The steps below follow a traditional cmake build, but `gz-usd`
+can also be built with [colcon](https://colcon.readthedocs.io/en/released/index.html):
 
-4. Add USD to system paths `~/.bashrc` (replace <install_dir> with the path to your USD install directory).
+**Note: Be sure to build gz-usd on a terminal with the above environment variables exported.**
 
-    ```bash
-    export PATH=<install_dir>/bin${PATH:+:${PATH}}
-    export LD_LIBRARY_PATH=<install_dir>/lib${LD_LIBRARY_PATH:+:${LD_LIBRARY_PATH}}
-    export CMAKE_PREFIX_PATH=<install_dir>${CMAKE_PREFIX_PATH:+:${CMAKE_PREFIX_PATH}}
-    export PYTHONPATH=<install_dir>/lib/python${PYTHONPATH:+:${PYTHONPATH}}
-    ```
+```bash
+git clone https://github.com/gazebosim/gz-usd
+cd gz-usd
+mkdir build
+cd build
+export GZ_VERSION=<harmonic|ionic>
+cmake ..
+make
+```
 
-5. Reload your environment to reflect the changes.
+You should now have an executable named `sdf2usd` in the `./build/bin` directory.
+This executable can be used to convert a SDF world file to a USD file.
+To see how the executable works, run the following command from the `./build/bin` directory:
+```bash
+./sdf2usd -h
+```
 
-    ```bash
-    $ source ~/.bashrc
-    ```
+### Note about building with colcon
 
-* [gz-usd](#Setup)
+You may need to add the USD library path to your `LD_LIBRARY_PATH` environment variable after sourcing the colcon workspace.
+If the USD library path is not a part of `LD_LIBRARY_PATH`, you will probably see the following error when running the `sdf2usd` executable:
 
-## Setup
+```bash
+sdf2usd: error while loading shared libraries: libusd_usd.so: cannot open shared object file: No such file or directory
+```
 
-Follow the steps below in order to build `gz-usd` by the traditional cmake build.
+The typical USD library path is `<usd_installation_path>/lib`.
+So, if you installed USD at `/usr/local/USD`, the following command on Linux properly updates the `LD_LIBRARY_PATH` environment variable:
+```bash
+export LD_LIBRARY_PATH=$LD_LIBRARY_PATH:/usr/local/USD/lib
+```
 
-> [!NOTE]  
-> Be sure to build gz-usd on a terminal with the above environment variables exported.
+Another thing to note if building with colcon is that after sourcing the workspace with sdformat,
+the `sdf2usd` executable can be run without having to go to the `./build/bin` directory.
+So, instead of going to that directory and running `./sdf2usd ...`, you should be able to run `sdf2usd ...` from anywhere.
 
-1. Clone the gz-usd repository.
-    ```bash
-    $ git clone https://github.com/MrKeith99/gz-usd
-    ```
-
-2. Change directory.
-    ```bash
-    $ cd gz-usd
-    ```
-
-3. Create a `build` folder.
-    ```bash
-    $ mkdir build
-    ```
-
-4. Change directory.
-    ```bash
-    $ cd build
-    ```
-
-5. Setup the compiler.
-    ```bash
-    $ cmake ..
-    ```
-
-6. Start the compiler.
-    ```bash
-    $ make
-    ```
-
-You can also build `gz-usd`with [colcon]([https://colcon.readthedocs.io/en/released/index.html](https://colcon.readthedocs.io/en/released/user/installation.html#using-pip-on-any-platform)):
-
-> [!NOTE]  
-> You can use the `pip` installation method to avoid any installation problems.
-
-1. Clone the gz-usd repository.
-    ```bash
-    $ git clone https://github.com/MrKeith99/gz-usd
-    ```
-
-2. Change directory.
-    ```bash
-    $ cd gz-usd
-    ```
-
-3. Start the compiler.
-    ```bash
-    $ colcon build
-    ```
-
-## Usage
-
-You should now have an executable named `sdf2usd` and `usd2sdf` in the `<install_dir>/build/bin` directory.
-These executable can be used to convert a SDF world file to a USD file and viceversa.
-To see how the executable works, run the following command from the `<install_dir>/build/bin` directory:
-
-1. Change directory.
-    ```bash
-    $ cd <install_dir>/build/bin
-    # if colcon: cd <install_dir>/build/gz-usd0/bin
-    ```
-
-2. Check how to use the command with `--help` flag.
-    ```bash
-    $ ./sdf2usd -h
-    # or: ./usd2sdf -h
-    ```
-    
-> [!NOTE]  
-> To understand better how to use each command, please visit [the tutorial section](./tutorials/README.md).
-
-### ROSCon 2022
+## ROSCon 2022
 
 [![](img/video_img.png)](https://vimeo.com/767140085)

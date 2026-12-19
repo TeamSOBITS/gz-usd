@@ -46,10 +46,10 @@ namespace gz
     /// of _visual.
     /// \param[in] _path The USD path of the parsed visual in _stage, which must
     /// be a valid USD path.
-    /// \return UsdErrors, which is a vector of UsdError objects.
+    /// \return gz::usd::UsdErrors, which is a vector of UsdError objects.
     /// Each UsdError includes an error code and message. An empty vector
     /// indicates no error.
-    UsdErrors ParseSdfVisual(
+    gz::usd::UsdErrors GZ_USD_VISIBLE ParseSdfVisual(
         const sdf::Visual &_visual, pxr::UsdStageRefPtr &_stage,
         const std::string &_path);
   }

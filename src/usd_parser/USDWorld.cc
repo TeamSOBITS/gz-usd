@@ -30,7 +30,9 @@
 #undef __DEPRECATED
 #include <pxr/usd/usd/primRange.h>
 #include <pxr/usd/usdGeom/camera.h>
+#include <pxr/usd/usdGeom/curves.h>
 #include <pxr/usd/usdGeom/gprim.h>
+#include <pxr/usd/usdGeom/points.h>
 #include <pxr/usd/usdGeom/scope.h>
 #include <pxr/usd/usdLux/boundableLightBase.h>
 #include <pxr/usd/usdLux/nonboundableLightBase.h>
@@ -63,10 +65,33 @@ namespace gz
 inline namespace GZ_USD_VERSION_NAMESPACE {
 namespace usd
 {
-  UsdErrors parseUSDWorld(const std::string &_inputFileName,
+  /// \brief Nearest prim with the rigid body API among _prim and its
+  /// ancestors below the model prim (the top level prim).
+  /// \param[in] _prim A prim of the model
+  /// \return The rigid body prim, or an invalid prim when there is none
+  static pxr::UsdPrim RigidBodyOf(const pxr::UsdPrim &_prim)
+  {
+    for (pxr::UsdPrim p = _prim;
+         p && p.GetPath().GetPathElementCount() > 1; p = p.GetParent())
+    {
+      if (p.HasAPI<pxr::UsdPhysicsRigidBodyAPI>())
+        return p;
+    }
+    return pxr::UsdPrim();
+  }
+
+  /// \brief Whether a gprim is a curve or point set (no SDF geometry)
+  /// \param[in] _prim A gprim
+  /// \return True for curves and points
+  static bool IsCurvesOrPoints(const pxr::UsdPrim &_prim)
+  {
+    return _prim.IsA<pxr::UsdGeomCurves>() || _prim.IsA<pxr::UsdGeomPoints>();
+  }
+
+  gz::usd::UsdErrors parseUSDWorld(const std::string &_inputFileName,
       bool _useGazeboPlugins, sdf::World &_world)
   {
-    UsdErrors errors;
+    gz::usd::UsdErrors errors;
     USDData usdData(_inputFileName);
     errors = usdData.Init();
     if (!errors.empty())
@@ -99,7 +124,9 @@ namespace usd
     // the key is the name of the link and the value is the scale value
     std::map<std::string, math::Vector3d> linkScaleMap;
 
-    auto range = pxr::UsdPrimRange::Stage(reference);
+    // Instance proxies: geometry of instanceable prims lives in prototypes.
+    auto range = pxr::UsdPrimRange::Stage(
+      reference, pxr::UsdTraverseInstanceProxies());
     for (const auto &prim : range)
     {
       // Skip materials, the data is already available in the USDData class
@@ -113,7 +140,7 @@ namespace usd
       std::string primType = prim.GetPrimTypeInfo().GetTypeName().GetText();
 
       std::vector<std::string> primPathTokens =
-        common::split(primPath, "/");
+        gz::common::split(primPath, "/");
 
       // This assumption on the scene graph wouldn't hold if the usd does
       // not come from Isaac Sim
@@ -154,7 +181,7 @@ namespace usd
       // This conversion might only work with Issac Sim USDs
       // TODO(adlarkin) find a better way to get root model prims/parent prims
       // of lights attached to the stage: see
-      // https://github.com/ignitionrobotics/sdformat/issues/927
+      // https://github.com/gazebosim/sdformat/issues/927
       if (primPathTokens.size() >= 2)
       {
         bool shortName = false;
@@ -173,6 +200,13 @@ namespace usd
         {
           linkName = "/" + primPathTokens[0] + "/" + primPathTokens[1];
         }
+        // A prim below a rigid body (at any depth) belongs to that body's
+        // link, e.g. /asset/Geometry/body/mesh -> link /asset/Geometry/body
+        if (const pxr::UsdPrim body = RigidBodyOf(prim))
+        {
+          if (body.GetPath().GetPathElementCount() > 2)
+            linkName = pxr::TfStringify(body.GetPath());
+        }
       }
 
       sdf::Model *modelPtr = nullptr;
@@ -188,6 +222,18 @@ namespace usd
             "], but a sdf::Model with this name should exist."));
           return errors;
         }
+      }
+
+      // A model is dynamic when any prim of it is a rigid body, not only the
+      // top level prim
+      if (modelPtr && primPathTokens.size() > 1 &&
+          prim.HasAPI<pxr::UsdPhysicsRigidBodyAPI>())
+      {
+        bool enabled = true;
+        pxr::UsdPhysicsRigidBodyAPI(prim).GetRigidBodyEnabledAttr().Get(
+          &enabled);
+        if (enabled)
+          modelPtr->SetStatic(false);
       }
 
       if (_useGazeboPlugins && primType == "RosDifferentialBase")
@@ -270,7 +316,7 @@ namespace usd
           if (!noModelAncestor && modelPtr)
           {
             if (auto link =
-                modelPtr->LinkByName(common::basename(linkName)))
+                modelPtr->LinkByName(gz::common::basename(linkName)))
             {
               link->AddLight(light.value());
               worldLight = false;
@@ -346,6 +392,13 @@ namespace usd
         continue;
       }
 
+      // Curves and points have no SDF geometry: no link for them (e.g. grasp
+      // annotation curves next to a rigid body)
+      if (IsCurvesOrPoints(prim))
+      {
+        continue;
+      }
+
       if (!modelPtr)
       {
         errors.push_back(UsdError(
@@ -357,7 +410,7 @@ namespace usd
 
       std::optional<sdf::Link> optionalLink;
       if (auto linkInserted =
-          modelPtr->LinkByName(common::basename(linkName)))
+          modelPtr->LinkByName(gz::common::basename(linkName)))
       {
         optionalLink = *linkInserted;
         auto scale = linkScaleMap.find(linkName);
@@ -366,7 +419,7 @@ namespace usd
           scale = linkScaleMap.insert(
               {linkName, math::Vector3d(1, 1, 1)}).first;
         }
-        ParseUSDLinks(
+        gz::usd::ParseUSDLinks(
           prim, linkName, optionalLink, usdData, scale->second);
         *linkInserted = optionalLink.value();
         linkScaleMap[linkName] = scale->second;
@@ -375,7 +428,7 @@ namespace usd
       {
         math::Vector3d scale{1, 1, 1};
 
-        ParseUSDLinks(
+        gz::usd::ParseUSDLinks(
           prim, linkName, optionalLink, usdData, scale);
         linkScaleMap[linkName] = scale;
 
@@ -390,7 +443,7 @@ namespace usd
     for (unsigned int i = 0; i < _world.LightCount(); ++i)
     {
       auto light = _world.LightByIndex(i);
-      light->SetName(common::basename(light->Name()));
+      light->SetName(gz::common::basename(light->Name()));
     }
 
     for (unsigned int i = 0; i < _world.ModelCount(); ++i)
@@ -411,7 +464,7 @@ namespace usd
 
     if (_useGazeboPlugins)
     {
-      // Add some plugins to run the Ignition Gazebo simulation
+      // Add some plugins to run the Gazebo simulation
       sdf::Plugin physicsPlugin;
       physicsPlugin.SetName("gz::sim::systems::Physics");
       physicsPlugin.SetFilename("gz-sim-physics-system");

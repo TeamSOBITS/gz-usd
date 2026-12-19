@@ -18,6 +18,7 @@
 #ifndef GZ_USD_UTILS_HH_
 #define GZ_USD_UTILS_HH_
 
+#include <cctype>
 #include <string>
 
 #include <gz/math/Angle.hh>
@@ -32,7 +33,9 @@
 #pragma push_macro ("__DEPRECATED")
 #undef __DEPRECATED
 #include <pxr/base/gf/vec3d.h>
+#include <pxr/usd/sdf/path.h>
 #include <pxr/usd/usd/stage.h>
+#include <pxr/usd/usdGeom/tokens.h>
 #include <pxr/usd/usdGeom/xformCommonAPI.h>
 #pragma pop_macro ("__DEPRECATED")
 
@@ -57,26 +60,29 @@ namespace gz
   namespace usd
   {
     /// \brief Return a valid USD path
-    /// Path must not:
-    ///   - start with a digit
-    ///   - Contain spaces
-    ///   - Contain dots
-    ///   - Contain dashes
+    /// Every path component must only contain [A-Za-z0-9_] and must not
+    /// start with a digit. Any other character (spaces, dots, dashes, '#',
+    /// ...) is replaced by '_'. The '/' separators are kept.
     /// \param[in] _path Path to check
     /// \return A valid path
     inline std::string validPath(const std::string &_path)
     {
       std::string result;
-      if (_path.empty())
+      bool componentStart = true;
+      for (const char c : _path)
       {
-        return result;
-      }
-      result = common::replaceAll(_path, " ", "");
-      result = common::replaceAll(result, ".", "_");
-      result = common::replaceAll(result, "-", "_");
-      if (std::isdigit(result[0]))
-      {
-        result = "_" + result;
+        if (c == '/')
+        {
+          result += c;
+          componentStart = true;
+          continue;
+        }
+        const bool alnum = std::isalnum(static_cast<unsigned char>(c)) &&
+          static_cast<unsigned char>(c) < 128;
+        if (componentStart && std::isdigit(static_cast<unsigned char>(c)))
+          result += '_';
+        result += (alnum || c == '_') ? c : '_';
+        componentStart = false;
       }
       return result;
     }
@@ -151,6 +157,43 @@ namespace gz
             math::Angle(rotation.Yaw()).Degree()));
 
       return errors;
+    }
+
+    /// \brief Set the stage metadata shared by world and model conversions:
+    /// Z up, meters and the time codes.
+    /// \param[in,out] _stage The stage to configure
+    inline void SetupStage(pxr::UsdStageRefPtr &_stage)
+    {
+      _stage->SetMetadata(pxr::UsdGeomTokens->upAxis, pxr::UsdGeomTokens->z);
+      _stage->SetEndTimeCode(100);
+      _stage->SetMetadata(pxr::TfToken("metersPerUnit"), 1.0);
+      _stage->SetStartTimeCode(0);
+      _stage->SetTimeCodesPerSecond(24);
+    }
+
+    /// \brief Get the path of the scope that holds the materials. It is
+    /// inside the default prim so that it composes when the stage is
+    /// referenced from another one.
+    /// \param[in] _stage The stage that contains the materials
+    /// \return <default prim>/Looks, or /Looks if there is no default prim
+    inline pxr::SdfPath LooksPath(const pxr::UsdStageRefPtr &_stage)
+    {
+      const auto defaultPrim = _stage->GetDefaultPrim();
+      const auto root = defaultPrim ? defaultPrim.GetPath() :
+        pxr::SdfPath::AbsoluteRootPath();
+      return root.AppendChild(pxr::TfToken("Looks"));
+    }
+
+    /// \brief Get the rotation that turns the emission axis of a USD light
+    /// (local -Z) into a SDF light direction.
+    /// \param[in] _direction The SDF light direction. Must not be zero.
+    /// \return The rotation from -Z to _direction
+    inline math::Quaterniond LightDirectionRotation(
+        const math::Vector3d &_direction)
+    {
+      math::Quaterniond rotation;
+      rotation.SetFrom2Axes(-math::Vector3d::UnitZ, _direction.Normalized());
+      return rotation;
     }
 
     /// \brief Check if an sdf model is static and contains a single link that

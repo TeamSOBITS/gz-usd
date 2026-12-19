@@ -17,6 +17,7 @@
 
 #include "Joint.hh"
 
+#include <cmath>
 #include <sstream>
 
 #include <gz/math/Angle.hh>
@@ -62,14 +63,14 @@ namespace usd
   /// \param[in] _jointPrim The USD joint prim
   /// \param[in] _joint The SDF representation of _jointPrim
   /// \param[in] _parentModel The SDF model that is the parent of _joint
-  /// \return UsdErrors, which is a vector of UsdError objects.
+  /// \return gz::usd::UsdErrors, which is a vector of UsdError objects.
   /// Each UsdError includes an error code and message. An empty vector
   /// indicates no error occurred when setting _joint's pose relative to
   /// _joint's parent and child
-  UsdErrors SetUSDJointPose(pxr::UsdPhysicsJoint &_jointPrim,
+  gz::usd::UsdErrors SetUSDJointPose(pxr::UsdPhysicsJoint &_jointPrim,
       const sdf::Joint &_joint, const sdf::Model &_parentModel)
   {
-    UsdErrors errors;
+    gz::usd::UsdErrors errors;
 
     math::Pose3d parentToJoint;
     if (_joint.ParentName() == "world")
@@ -188,14 +189,14 @@ namespace usd
   /// valid, initialized stage.
   /// \param[in] _path The path in _stage where the USD representation of _joint
   /// will be defined.
-  /// \return UsdErrors, which is a vector of UsdError objects.
+  /// \return gz::usd::UsdErrors, which is a vector of UsdError objects.
   /// Each UsdError includes an error code and message. An empty vector
   /// indicates no error occurred when converting _joint to its USD
   /// representation.
-  UsdErrors ParseSdfRevoluteJoint(const sdf::Joint &_joint,
+  gz::usd::UsdErrors ParseSdfRevoluteJoint(const sdf::Joint &_joint,
       pxr::UsdStageRefPtr &_stage, const std::string &_path)
   {
-    UsdErrors errors;
+    gz::usd::UsdErrors errors;
 
     auto usdJoint =
       pxr::UsdPhysicsRevoluteJoint::Define(_stage, pxr::SdfPath(_path));
@@ -235,23 +236,31 @@ namespace usd
     sdfLimitDegrees = static_cast<float>(GZ_RTOD(axis->Upper()));
     usdJoint.CreateUpperLimitAttr().Set(sdfLimitDegrees);
 
-    pxr::UsdPrim usdJointPrim = _stage->GetPrimAtPath(pxr::SdfPath(_path));
-
-    auto drive =
-      pxr::UsdPhysicsDriveAPI::Apply(usdJointPrim, pxr::TfToken("angular"));
-    if (!drive)
+    // A drive with zero stiffness holds the joint at its target velocity,
+    // so only add one when SDF asks for damping or a spring.
+    if (axis->Damping() > 0 || axis->SpringStiffness() > 0)
     {
-      errors.push_back(UsdError(
-        UsdErrorCode::FAILED_PRIM_API_APPLY,
-        "Internal error: unable to mark link at path [" + _path +
-        "] as a UsdPhysicsDriveAPI."));
-      return errors;
-    }
+      pxr::UsdPrim usdJointPrim = _stage->GetPrimAtPath(pxr::SdfPath(_path));
+      auto drive =
+        pxr::UsdPhysicsDriveAPI::Apply(usdJointPrim, pxr::TfToken("angular"));
+      if (!drive)
+      {
+        errors.push_back(UsdError(
+          gz::usd::UsdErrorCode::FAILED_PRIM_API_APPLY,
+          "Internal error: unable to mark link at path [" + _path +
+          "] as a UsdPhysicsDriveAPI."));
+        return errors;
+      }
 
-    // TODO(ahcorde) Review damping and stiffness values
-    drive.CreateDampingAttr().Set(static_cast<float>(axis->Damping()));
-    drive.CreateStiffnessAttr().Set(static_cast<float>(axis->Stiffness()));
-    drive.CreateMaxForceAttr().Set(static_cast<float>(axis->Effort()));
+      // USD angular drive gains are per degree, SDF's are per radian
+      drive.CreateDampingAttr().Set(
+          static_cast<float>(axis->Damping() * GZ_DTOR(1.0)));
+      drive.CreateStiffnessAttr().Set(
+          static_cast<float>(axis->SpringStiffness() * GZ_DTOR(1.0)));
+      // SDF effort -1 means unlimited
+      if (axis->Effort() >= 0 && std::isfinite(axis->Effort()))
+        drive.CreateMaxForceAttr().Set(static_cast<float>(axis->Effort()));
+    }
 
     return errors;
   }
@@ -263,14 +272,14 @@ namespace usd
   /// valid, initialized stage.
   /// \param[in] _path The path in _stage where the USD representation of _joint
   /// will be defined.
-  /// \return UsdErrors, which is a vector of UsdError objects.
+  /// \return gz::usd::UsdErrors, which is a vector of UsdError objects.
   /// Each UsdError includes an error code and message. An empty vector
   /// indicates no error occurred when converting _joint to its USD
   /// representation.
-  UsdErrors ParseSdfPrismaticJoint(const sdf::Joint &_joint,
+  gz::usd::UsdErrors ParseSdfPrismaticJoint(const sdf::Joint &_joint,
       pxr::UsdStageRefPtr &_stage, const std::string &_path)
   {
-    UsdErrors errors;
+    gz::usd::UsdErrors errors;
 
     auto usdJoint =
       pxr::UsdPhysicsPrismaticJoint::Define(_stage, pxr::SdfPath(_path));
@@ -311,13 +320,13 @@ namespace usd
     return errors;
   }
 
-  UsdErrors ParseSdfJoint(const sdf::Joint &_joint,
+  gz::usd::UsdErrors ParseSdfJoint(const sdf::Joint &_joint,
       pxr::UsdStageRefPtr &_stage, const std::string &_path,
       const sdf::Model &_parentModel,
       const std::unordered_map<std::string, pxr::SdfPath> &_linkToUsdPath,
       const pxr::SdfPath &_worldPath)
   {
-    UsdErrors errors;
+    gz::usd::UsdErrors errors;
 
     // the joint's parent may be "world". If this is the case, the joint's
     // parent should be set to the world prim, not a link
@@ -328,7 +337,7 @@ namespace usd
       if (it == _linkToUsdPath.end())
       {
         errors.push_back(UsdError(
-          UsdErrorCode::INVALID_PRIM_PATH,
+          gz::usd::UsdErrorCode::INVALID_PRIM_PATH,
           "Unable to find a USD path for link [" + _joint.ParentName() +
           "], which is the parent link of joint [" + _joint.Name() + "]."));
         return errors;
@@ -339,14 +348,14 @@ namespace usd
     const auto it = _linkToUsdPath.find(_joint.ChildName());
     if (it == _linkToUsdPath.end())
     {
-      errors.push_back(UsdError(UsdErrorCode::INVALID_PRIM_PATH,
+      errors.push_back(UsdError(gz::usd::UsdErrorCode::INVALID_PRIM_PATH,
             "Unable to find a USD path for link [" + _joint.ParentName() +
             "], which is the child link of joint [" + _joint.Name() + "]."));
       return errors;
     }
     const auto childLinkPath = it->second;
 
-    UsdErrors parsingErrors;
+    gz::usd::UsdErrors parsingErrors;
     switch (_joint.Type())
     {
       case sdf::JointType::REVOLUTE:
@@ -357,7 +366,7 @@ namespace usd
         // range, SDF does not have limits for a ball joint. So, there's
         // nothing to do after creating a UsdPhysicsSphericalJoint, since this
         // joint by default has no limits (i.e., allows for circular motion)
-        // related issue https://github.com/ignitionrobotics/sdformat/issues/860
+        // related issue https://github.com/gazebosim/sdformat/issues/860
         pxr::UsdPhysicsSphericalJoint::Define(_stage, pxr::SdfPath(_path));
         break;
       case sdf::JointType::FIXED:
@@ -387,7 +396,7 @@ namespace usd
     auto jointPrim = pxr::UsdPhysicsJoint::Get(_stage, pxr::SdfPath(_path));
     if (!jointPrim)
     {
-      errors.push_back(UsdError(UsdErrorCode::INVALID_PRIM_PATH,
+      errors.push_back(UsdError(gz::usd::UsdErrorCode::INVALID_PRIM_PATH,
             "Internal error: unable to get prim at path [" + _path +
             "], but a joint prim should exist at this path."));
       return errors;

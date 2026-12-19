@@ -49,18 +49,15 @@ inline namespace GZ_USD_VERSION_NAMESPACE {
 //
 namespace usd
 {
-  UsdErrors ParseSdfWorld(const sdf::World &_world,
+  gz::usd::UsdErrors ParseSdfWorld(const sdf::World &_world,
     pxr::UsdStageRefPtr &_stage, const std::string &_path)
   {
-    UsdErrors errors;
-    _stage->SetMetadata(pxr::UsdGeomTokens->upAxis, pxr::UsdGeomTokens->z);
-    _stage->SetEndTimeCode(100);
-    _stage->SetMetadata(pxr::TfToken("metersPerUnit"), 1.0);
-    _stage->SetStartTimeCode(0);
-    _stage->SetTimeCodesPerSecond(24);
+    gz::usd::UsdErrors errors;
+    gz::usd::SetupStage(_stage);
 
     const pxr::SdfPath worldPrimPath(_path);
     auto usdWorldPrim = _stage->DefinePrim(worldPrimPath);
+    _stage->SetDefaultPrim(usdWorldPrim);
 
     auto usdPhysics = pxr::UsdPhysicsScene::Define(_stage,
         pxr::SdfPath(_path + "/physics"));
@@ -76,14 +73,14 @@ namespace usd
     {
       const auto model = *(_world.ModelByIndex(i));
       std::string modelName = model.Name();
-      modelName = validPath(modelName);
+      modelName = gz::usd::validPath(modelName);
       auto modelPath = std::string(_path + "/" + modelName);
-      UsdErrors modelErrors =
+      gz::usd::UsdErrors modelErrors =
         ParseSdfModel(model, _stage, modelPath, worldPrimPath);
       if (!modelErrors.empty())
       {
         errors.push_back(UsdError(
-              UsdErrorCode::GZ_USD_TO_USD_PARSING_ERROR,
+              gz::usd::UsdErrorCode::GZ_USD_TO_USD_PARSING_ERROR,
               "Error parsing model [" + modelName + "]"));
         errors.insert(errors.end(), modelErrors.begin(), modelErrors.end());
       }
@@ -93,13 +90,13 @@ namespace usd
     {
       const auto light = *(_world.LightByIndex(i));
       auto lightPath = std::string(_path + "/" + light.Name());
-      lightPath = validPath(lightPath);
-      UsdErrors lightErrors = ParseSdfLight(
+      lightPath = gz::usd::validPath(lightPath);
+      gz::usd::UsdErrors lightErrors = ParseSdfLight(
         light, _stage, lightPath);
       if (!lightErrors.empty())
       {
         errors.push_back(UsdError(
-              UsdErrorCode::GZ_USD_TO_USD_PARSING_ERROR,
+              gz::usd::UsdErrorCode::GZ_USD_TO_USD_PARSING_ERROR,
               "Error parsing light [" + light.Name() + "]"));
         errors.insert(errors.end(), lightErrors.begin(), lightErrors.end());
       }

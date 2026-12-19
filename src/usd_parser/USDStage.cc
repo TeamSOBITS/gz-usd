@@ -57,22 +57,22 @@ namespace usd
 
   /////////////////////////////////////////////////
   USDStage::USDStage(const std::string &_refFileName)
-    : dataPtr(utils::MakeImpl<Implementation>())
+    : dataPtr(gz::utils::MakeImpl<Implementation>())
   {
     this->dataPtr->refFileName = _refFileName;
   }
 
   /////////////////////////////////////////////////
-  UsdErrors USDStage::Init()
+  gz::usd::UsdErrors USDStage::Init()
   {
-    UsdErrors errors;
+    gz::usd::UsdErrors errors;
 
     // Open the stage
     auto referencee = pxr::UsdStage::Open(this->dataPtr->refFileName);
     if (!referencee)
     {
       errors.emplace_back(UsdError(
-        UsdErrorCode::INVALID_USD_FILE,
+        gz::usd::UsdErrorCode::INVALID_USD_FILE,
         "Failed to load usd file"));
       return errors;
     }
@@ -93,14 +93,15 @@ namespace usd
       {
         errors.emplace_back(
           UsdError(
-            UsdErrorCode::INVALID_UP_AXIS,
+            gz::usd::UsdErrorCode::INVALID_UP_AXIS,
             "Up axis should be 'Y' or 'Z'"));
         return errors;
       }
     }
 
     // Keep all the USD paths
-    auto range = pxr::UsdPrimRange::Stage(referencee);
+    auto range = pxr::UsdPrimRange::Stage(
+      referencee, pxr::UsdTraverseInstanceProxies());
     for (auto const &_prim : range)
     {
       if (_prim.IsA<pxr::UsdShadeMaterial>())
