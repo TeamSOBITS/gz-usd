@@ -526,6 +526,10 @@ namespace usd
         primName = _path + "/submesh_" + std::to_string(i);
 
       primName = gz::usd::validPath(primName);
+      // Submeshes may share a name (CAD DAEs: every node "Brep"); Define on a
+      // taken path would overwrite the earlier submesh, so suffix the index.
+      if (_stage->GetPrimAtPath(pxr::SdfPath(primName)).IsValid())
+        primName = gz::usd::validPath(primName + "_" + std::to_string(i));
 
       auto usdMesh = pxr::UsdGeomMesh::Define(_stage, pxr::SdfPath(primName));
       if (!usdMesh)
