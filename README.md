@@ -1,3 +1,46 @@
+# TeamSOBITS fork
+
+Fork of [gazebosim/gz-usd](https://github.com/gazebosim/gz-usd) used by
+[sobits_sim_worlds](https://github.com/TeamSOBITS/sobits_sim_worlds) to export Gazebo worlds and models to
+Isaac Sim (`sdf2usd`, via `scripts/export_sim_formats.py`) and to bring SimReady/USD assets back to Gazebo (`usd2sdf`,
+via `scripts/import_simready.py`). Branch `main` holds the fork: upstream `main` as of 2024-10-03 (#34) plus the changes below; the newer upstream
+commits (#49 empty texture inputs, #50 mesh deduplication) are not merged yet.
+Exported USD is checked in Isaac Sim 6.1 and 6.2.
+
+Changes on top of upstream:
+
+`sdf2usd`
+- `model://` URIs resolved from `--model-path` (repeatable), `SDF_PATH` and `GZ_SIM_RESOURCE_PATH`.
+- Textures written next to the output (embedded ones extracted, embedded normal maps exported); a `UsdPreviewSurface`
+  network next to the MDL shader; metalness defaults to 0; `MaterialBindingAPI` applied before binding; no material
+  conversion for collision meshes; submeshes without a material or with a duplicate name no longer fail or overwrite.
+- Physics: links are the rigid bodies (not the model prim), `MeshCollisionAPI` on mesh collisions, physics materials
+  from ODE `mu` and `<bounce>`, friction clamped by `--max-friction` (default 0.5, Isaac Lab's ground plane), revolute
+  drive gains converted from per radian to per degree and only added when damping or spring is set.
+- Lights: directional and spot lights oriented from `<direction>` with their color; intensities scaled to Isaac Sim
+  defaults, adjustable with `--light-intensity-scale`.
+- Stage: default prim set, `Looks` scope inside it, up axis and units on model files, every character outside
+  `[A-Za-z0-9_]` sanitized in prim paths, visual planes exported as a quad mesh with UVs.
+- Builds against OpenUSD 24.08 and 25.05 (CMake 3.28).
+
+`usd2sdf`
+- Traverses instance proxies; copies textures from resolved asset paths; COLLADA meshes keep their albedo texture;
+  face-varying and indexed texture coordinates and normals.
+- Rigid bodies below the model prim become links, with mass from their colliders; collision mesh simplified from
+  `physics:approximation`; a mesh with subsets collides as a whole; collision friction from the bound physics material.
+
+Build (as used by sobits_sim_worlds, OpenUSD 25.05 installed to `/opt/openusd-25.05` with the steps under Requirements):
+
+```bash
+git clone https://github.com/TeamSOBITS/gz-usd.git && cd gz-usd
+export USD_PATH=/opt/openusd-25.05 GZ_VERSION=harmonic
+export LD_LIBRARY_PATH=$USD_PATH/lib:$LD_LIBRARY_PATH CMAKE_PREFIX_PATH=$USD_PATH:$CMAKE_PREFIX_PATH
+cmake -S . -B build-2505 -DCMAKE_BUILD_TYPE=Release && cmake --build build-2505 -j
+# sobits_sim_worlds picks the binaries up from SDF2USD_BIN / USD2SDF_BIN=<path>/gz-usd/build-2505/bin/{sdf2usd,usd2sdf}
+```
+
+The rest of this README is upstream's.
+
 Gazebo version | Branch
 -- | --
 Fortress | [fortress](https://github.com/gazebosim/gz-usd/tree/fortress) |
